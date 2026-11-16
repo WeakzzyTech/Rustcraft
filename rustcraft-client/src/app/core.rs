@@ -2056,6 +2056,8 @@ impl AppCore {
                         MenuKind::ShulkerBox => Some(ContainerScreen::ShulkerBox),
                         MenuKind::Anvil => Some(ContainerScreen::Anvil),
                         MenuKind::Enchantment => Some(ContainerScreen::Enchantment),
+                        MenuKind::Hopper => Some(ContainerScreen::Hopper),
+                        MenuKind::Generic3x3 => Some(ContainerScreen::Dispenser),
                         _ => None,
                     };
                     if let Some(screen) = screen {
@@ -2091,8 +2093,8 @@ impl AppCore {
                         game.container_was_open = Some(container_id);
                         self.apply_cursor_grab(window, Some(game));
                     } else {
-                        // TODO: render the remaining menu screens (chest,
-                        // brewing stand, ...). Until then tell the server we
+                        // TODO: render the remaining menu screens (brewing
+                        // stand, crafter, beacon, ...). Until then tell the server we
                         // closed the menu so its container state stays
                         // consistent.
                         use azalea_protocol::packets::game::s_container_close::ServerboundContainerClose;
