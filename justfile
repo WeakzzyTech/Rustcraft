@@ -1,17 +1,6 @@
 default:
     @just --list
 
-launcher-dev *args:
-    @pnpm --filter rustcraft-launcher tauri dev {{ args }}
-
-launcher-build *args:
-    @pnpm --filter rustcraft-launcher tauri build {{ args }}
-
-launcher-pre-pr:
-    @cargo fmt -p rustcraft-launcher -- --check
-    @cargo clippy -p rustcraft-launcher --release --all-targets --all-features -- -D warnings
-    @pnpm --filter rustcraft-launcher pre-pr
-
 # Stage Minecraft's OpenAL Soft next to the dev binaries, as the release job does.
 openal:
     #!/usr/bin/env bash

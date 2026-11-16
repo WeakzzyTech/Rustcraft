@@ -2,7 +2,7 @@
   <h1 align="center">Rustcraft</h1>
   <p align="center">A high-performance Minecraft: Java Edition client, written from scratch in Rust and Vulkan</p>
   <p align="center">
-    <a href="https://github.com/RustcraftMC/Client/actions/workflows/ci.yml"><img src="https://github.com/RustcraftMC/Client/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <a href="https://github.com/WeakzzyTech/Rustcraft/actions/workflows/ci.yml"><img src="https://github.com/WeakzzyTech/Rustcraft/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
     <img src="https://img.shields.io/badge/Minecraft-1.20%20to%2026.3-5D9C3F" alt="Minecraft 1.20 to 26.3">
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2A2470" alt="Windows, macOS and Linux">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="GPL-3.0 license"></a>
@@ -22,7 +22,7 @@ Rustcraft contains no Mojang code, and joins vanilla servers from 1.20 through 2
 
 ## Download
 
-Get Rustcraft from the [latest release](https://github.com/RustcraftMC/Client/releases/latest):
+Get Rustcraft from the [latest release](https://github.com/WeakzzyTech/Rustcraft/releases/latest):
 
 - **Windows x64**: `rustcraft-client-windows-x64-setup.exe`
 - **macOS (Apple Silicon)**: `rustcraft-client-macos-arm64.dmg`, then drag Rustcraft to Applications
@@ -30,14 +30,14 @@ Get Rustcraft from the [latest release](https://github.com/RustcraftMC/Client/re
 - **Android (ARM64)**: Build from source via `adb install ./target/...` or see [BUILDING.md](./BUILDING.md)
 - **iOS**: Build from source via Xcode; see [BUILDING.md](./BUILDING.md)
 
-It plays offline by default. On first run, a `local` account is automatically created and selected. You can also add additional local accounts via the launcher's **Add Account** dialog, or pass `--username <name>` directly on the command line. Microsoft sign-in is optional; online-mode servers require it. The builds aren't signed yet, so the first launch needs one extra step, described in the release notes.
+It plays offline by default. On first run, a `local` account is automatically created and selected. You can also add additional local accounts from the account menu's **Add** dialog, or pass `--username <name>` directly on the command line. Microsoft sign-in is optional; online-mode servers require it. The builds aren't signed yet, so the first launch needs one extra step, described in the release notes.
 
 ### Local accounts
 
 - A `local` account is auto-created on first launch and selected by default
 - Click **Add** in the account dropdown to create additional local accounts with custom names
 - Local accounts play offline: the client derives the same vanilla offline UUID (`MD5("OfflinePlayer:<name>")`), so worlds/servers treat you consistently
-- Removing the last local account re-creates `local`, so the launcher always has a default
+- Removing the last local account re-creates `local`, so the client always has a default
 - Microsoft sign-in remains a separate option for online-mode servers
 
 ### Releases per platform
@@ -62,7 +62,7 @@ Early Android and iOS builds build from source: see [BUILDING.md](./BUILDING.md)
 
 > [!WARNING]
 > Rustcraft is in active development. Expect missing features and bugs, and please
-> report them in [Issues](https://github.com/RustcraftMC/Client/issues).
+> report them in [Issues](https://github.com/WeakzzyTech/Rustcraft/issues).
 
 ## Features
 
@@ -90,7 +90,7 @@ Early Android and iOS builds build from source: see [BUILDING.md](./BUILDING.md)
 
 ## Building from source
 
-See [BUILDING.md](./BUILDING.md) for the client and launcher builds, running
+See [BUILDING.md](./BUILDING.md) for building the client, running
 the client standalone, and the development commands.
 
 ## Contributing
@@ -102,7 +102,7 @@ Please open an issue first to discuss what you'd like to change, and see
 ## License
 
 Rustcraft is licensed under the [GNU General Public License v3.0 or later](./LICENSE)
-(GPL-3.0-or-later). Copyright (C) 2026 Purdze.
+(GPL-3.0-or-later). Copyright (C) 2026 Purdze and WeakzzyTech.
 
 `rustcraft-singleplayer` links [SteelMC](./third_party/SteelMC) and is therefore
 AGPL-3.0-or-later. The [allocator crate](./rustcraft-gpu-allocator) is MIT, a port
@@ -115,6 +115,7 @@ Minecraft is a trademark of Mojang Studios.
 
 ## Community
 
-Rustcraft is an independent client, built from scratch in Rust and Vulkan, and is a fork of the Pomme MC project.
+Rustcraft is an independent client, built from scratch in Rust and Vulkan, and
+is a fork of the [Pomme MC](https://github.com/PommeMC/Client) project.
 
-[![Star History Chart](https://api.star-history.com/chart?repos=RustcraftMC%2FClient&type=date&logscale=&legend=top-left)]
+[![Star History Chart](https://api.star-history.com/chart?repos=WeakzzyTech%2FRustcraft&type=date&logscale=&legend=top-left)]

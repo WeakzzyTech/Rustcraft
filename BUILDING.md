@@ -6,11 +6,10 @@
 rustcraft-client/         # Minecraft client (Rust, Vulkan)
 rustcraft-android/        # Android entry point and APK project (see its README)
 rustcraft-ios/            # iOS entry point and Xcode project (see its README)
-rustcraft-auth/           # Microsoft sign-in, shared by the client and launcher
-rustcraft-install/        # Downloads a version's assets and Rustcraft's own releases, shared by the client and launcher
-rustcraft-launcher/       # Launcher app (Tauri, React, TypeScript)
+rustcraft-auth/           # Microsoft sign-in
+rustcraft-install/        # Downloads a version's assets and Rustcraft's own releases
 rustcraft-protocol/       # Per-version protocol data and wire encoding
-rustcraft-dirs/           # The data folder layout the client and launcher share
+rustcraft-dirs/           # The data folder layout
 rustcraft-block/          # Data-free stand-in for azalea-block; block tables are Rustcraft's own
 rustcraft-singleplayer/   # Runs SteelMC in-process as the integrated server
 rustcraft-gpu-allocator/  # Vendored fork of the gpu-allocator crate
@@ -22,8 +21,7 @@ tools/                # protogen, blockgen, stategen, and the OpenAL fetch scrip
 The client is a standalone app: it downloads a version's assets on first
 start, plays offline by default, and release builds keep themselves up to
 date. Signing in with a Microsoft account is optional and only needed for
-online-mode servers. The launcher is being retired; it can still start the
-client with launch arguments.
+online-mode servers.
 
 Before building, you must have [just](https://github.com/casey/just) installed.
 The Rust toolchain is pinned in `rust-toolchain.toml`; rustup picks it up.
@@ -41,7 +39,7 @@ so its build processes inherit the SDK variables.
 Clone with submodules, since singleplayer builds SteelMC by default:
 
 ```bash
-git clone --recurse-submodules https://github.com/RustcraftMC/Client.git
+git clone --recurse-submodules https://github.com/WeakzzyTech/Rustcraft.git
 # or, on an existing clone
 git submodule update --init
 ```
@@ -58,15 +56,6 @@ Otherwise:
 
 ```bash
 just client-build --release
-```
-
-## Building the launcher
-
-Requires [Node.js](https://nodejs.org/) and [pnpm](https://pnpm.io/).
-
-```bash
-pnpm install
-just launcher-build --release
 ```
 
 ## Running
@@ -115,16 +104,9 @@ just client-dev -- --width 1280 --height 720
 
 They only apply on desktop, and don't change saved settings or fullscreen.
 
-### Launcher
-
-```bash
-pnpm install
-just launcher-dev
-```
-
 ### Data folder
 
-The client and launcher share one per-user folder: `%LOCALAPPDATA%\Rustcraft` on
+The client keeps its files in one per-user folder: `%LOCALAPPDATA%\Rustcraft` on
 Windows, `~/Library/Application Support/Rustcraft` on macOS and
 `~/.local/share/rustcraft` on Linux. An older `.rustcraft` folder is moved into it on
 first launch.
@@ -135,7 +117,7 @@ minecraft/versions/   each version's json, jar and extracted assets
 rustcraft-assets/         Rustcraft's branded assets
 profiles/<name>/      options, servers, saves, screenshots, logs, mods, packs
 cache/<version>/      rebuildable; safe to delete
-launcher/             launcher-only settings, installations and client builds
+launcher/             left by the old launcher: its settings, installations and client builds
 ```
 
 ### Android
@@ -155,6 +137,5 @@ Run `just` with no arguments to list every recipe. The common ones:
 - `just client-dev` / `just client-build` / `just client-release`: run, build, or benchmark the client; flags forward after `--`, e.g. `just client-dev -- --username Steve`
 - `just bench [filter]`: headless CPU benchmarks of the mesher, fade rebuild and cave culling
 - `just chunk-bench [rd]`: times loading every chunk in render distance `rd` (16 by default) with no window or GPU, in a fixed-seed world or a server passed after the distance, e.g. `just chunk-bench 16 --quick-access-multiplayer dev.rustcraft.rs`; `just chunk-bench-windowed` runs it in the window for frame times. Results go to `chunk_load.json` in the game folder
-- `just launcher-dev` / `just launcher-build`: run or bundle the launcher
-- `just client-pre-pr` / `just launcher-pre-pr`: the fmt, clippy, and test checks CI enforces
+- `just client-pre-pr`: the fmt, clippy, and test checks CI enforces
 - `just protogen` / `just registrygen` / `just knownpackgen` / `just blockgen` / `just stategen`: regenerate a version's packet-id, registry, known-pack, block-state, and per-state property tables from `reference/<version>/`; `stategen` runs vanilla's own code and needs JDK 25 (`just jdk=<bin dir> stategen`, Windows only)

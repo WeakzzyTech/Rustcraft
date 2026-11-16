@@ -1,13 +1,13 @@
-//! The Microsoft account the client plays as when one is passed by a
-//! launcher or explicitly signed in from the menu. Offline play never reads
-//! or writes the store.
+//! The Microsoft account the client plays as when one is passed on the
+//! command line or explicitly signed in from the menu. Offline play never
+//! reads or writes the store.
 
 use std::path::Path;
 
 use rustcraft_auth::SecretStore;
 
-/// The OS credential store on desktop, shared with the launcher; Android has
-/// none, so a file in the app's private storage.
+/// The OS credential store on desktop; Android has none, so a file in the
+/// app's private storage.
 // TODO: wrap the Android file in the Android Keystore.
 pub fn store(game_dir: &Path) -> Box<dyn SecretStore> {
     #[cfg(target_os = "android")]

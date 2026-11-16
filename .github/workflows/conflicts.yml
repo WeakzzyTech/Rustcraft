@@ -5,7 +5,7 @@ name: Merge conflict labeler
 # the layers sitting on it.
 on:
   push:
-    branches: [master]
+    branches: [main]
   # Not `pull_request`, which cannot label PRs from forks. Nothing here checks
   # out the PR branch.
   pull_request_target:
@@ -25,8 +25,8 @@ jobs:
       pull-requests: write
     steps:
       # `commentOnDirty`/`commentOnClean` are deliberately unset: a stack is
-      # many open PRs, and one master merge would comment on every one.
-      - name: Label PRs that conflict with master
+      # many open PRs, and one main merge would comment on every one.
+      - name: Label PRs that conflict with main
         uses: eps1lon/actions-label-merge-conflict@v3
         with:
           dirtyLabel: "merge conflict"

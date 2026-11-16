@@ -4,7 +4,7 @@ on:
   push:
     tags: ["client-v*"]
   schedule:
-    - cron: "7 18 * * 0" # Sundays 18:07 UTC (weekly pre-alpha snapshot of master)
+    - cron: "7 18 * * 0" # Sundays 18:07 UTC (weekly pre-alpha snapshot of main)
   workflow_dispatch:
     inputs:
       version:
@@ -65,10 +65,10 @@ jobs:
           git fetch --tags --force
           last_tag=$(git tag --list 'client-v*' --sort=-v:refname | head -n1)
           if [ -n "$last_tag" ] && [ -z "$(git rev-list "${last_tag}..HEAD")" ]; then
-            skip "No new commits on master since ${last_tag}."
+            skip "No new commits on main since ${last_tag}."
           fi
 
-          # Merges are gated on CI, but master can still go red when two PRs pass
+          # Merges are gated on CI, but main can still go red when two PRs pass
           # separately and then conflict, and this release is announced to
           # Discord. A run still in progress reports null and also skips.
           ci=$(gh api \
