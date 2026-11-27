@@ -107,6 +107,8 @@ fn main() {
         ("preview.frag", shaderc::ShaderKind::Fragment),
         ("menu_overlay.vert", shaderc::ShaderKind::Vertex),
         ("menu_overlay.frag", shaderc::ShaderKind::Fragment),
+        ("block_outline.vert", shaderc::ShaderKind::Vertex),
+        ("block_outline.frag", shaderc::ShaderKind::Fragment),
         ("block_overlay.vert", shaderc::ShaderKind::Vertex),
         ("block_overlay.frag", shaderc::ShaderKind::Fragment),
         ("sky.vert", shaderc::ShaderKind::Vertex),
@@ -149,6 +151,8 @@ fn main() {
         ("clouds.frag", shaderc::ShaderKind::Fragment),
         ("entity_shadow.vert", shaderc::ShaderKind::Vertex),
         ("entity_shadow.frag", shaderc::ShaderKind::Fragment),
+        ("nameplate.vert", shaderc::ShaderKind::Vertex),
+        ("nameplate.frag", shaderc::ShaderKind::Fragment),
     ];
 
     for (file, kind) in &shaders {

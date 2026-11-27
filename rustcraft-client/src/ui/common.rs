@@ -384,9 +384,15 @@ pub(crate) fn push_field_text(
                 color: caret_color,
             });
         } else {
-            // Vanilla appends the `_` one pixel after the text (`drawX += 1`).
+            // `EditBox` appends the `_` one pixel after the text
+            // (`drawX += 1`), and at the field's start when there's none.
+            let gap = if info.append_gap && !shown.is_empty() {
+                bar_w
+            } else {
+                0.0
+            };
             elements.push(MenuElement::Text {
-                x: caret_x + bar_w,
+                x: caret_x + gap,
                 y: text_y,
                 text: "_".into(),
                 scale: fs,
@@ -853,6 +859,8 @@ pub fn push_button_label(
     scroll: Option<&LabelScroll<'_>>,
 ) -> bool {
     let hovered = enabled && hit_test(cursor, [x, y, w, h]);
+    #[cfg(feature = "test-harness")]
+    crate::harness::buttons::note(&label.text(), [x, y, w, h]);
 
     let sprite = if !enabled {
         SpriteId::ButtonDisabled
@@ -987,6 +995,43 @@ mod tests {
 
     fn present(stack: ItemStack) -> ItemStackData {
         stack.as_present().expect("stack should be present").clone()
+    }
+
+    #[test]
+    fn the_append_caret_follows_text_by_a_pixel_and_starts_an_empty_field() {
+        let caret_x = |shown: &str, append_gap: bool| {
+            let info = crate::ui::text_edit::TextFieldRenderInfo {
+                display_start: 0,
+                display_end: shown.len(),
+                caret_byte: shown.len(),
+                caret_visible: true,
+                selection: None,
+                insert_mode: false,
+                append_gap,
+            };
+            let mut elements = Vec::new();
+            super::push_field_text(
+                &mut elements,
+                &info,
+                shown,
+                None,
+                10.0,
+                0.0,
+                8.0,
+                1.0,
+                1.0,
+                [1.0; 4],
+                None,
+                &|t: &str| 6.0 * t.len() as f32,
+            );
+            elements.iter().find_map(|e| match e {
+                MenuElement::Text { x, text, .. } if text == "_" => Some(*x),
+                _ => None,
+            })
+        };
+        assert_eq!(caret_x("", true), Some(10.0));
+        assert_eq!(caret_x("ab", true), Some(23.0));
+        assert_eq!(caret_x("ab", false), Some(22.0));
     }
 
     fn damaged_pickaxe(damage: i32) -> ItemStackData {

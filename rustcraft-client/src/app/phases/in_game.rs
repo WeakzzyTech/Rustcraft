@@ -326,6 +326,9 @@ pub struct GameState {
     pub block_light_flicker: f32,
     /// Set by the test harness's `deterministic` step.
     pub deterministic: bool,
+    /// Set by the test harness's `hold_packets` step: incoming packets wait,
+    /// as behind a slow connection.
+    pub hold_packets: bool,
     /// F3+F4 game-mode switcher overlay, while open.
     pub game_mode_switcher: Option<crate::ui::game_mode_switcher::GameModeSwitcherState>,
     /// Spectator hotbar menu (vanilla `SpectatorGui`). Not a GUI screen: the
@@ -621,6 +624,7 @@ impl GameState {
             biome_weights: Default::default(),
             block_light_flicker: 0.0,
             deterministic: false,
+            hold_packets: false,
             game_mode_switcher: None,
             spectator: Default::default(),
             switcher_was_open: false,
@@ -688,6 +692,13 @@ impl GameState {
         )
     }
 
+    /// The action bar's text and age in ticks while it's up.
+    pub fn shown_action_bar(&self) -> Option<(&[crate::ui::text::TextSpan], u64)> {
+        let (spans, tick) = self.action_bar.as_ref()?;
+        let age = self.tick_count.wrapping_sub(*tick);
+        (age < crate::ui::hud::ACTION_BAR_TICKS).then_some((spans.as_slice(), age))
+    }
+
     /// A server dialog, or the confirm screen one raised, is the top screen.
     /// Vanilla runs no key mapping while a screen is up, and the screens under
     /// it neither draw nor take input.
@@ -702,6 +713,55 @@ impl GameState {
             && !self.death_screen_open
             && !self.gui_open()
             && !self.chat.is_open()
+    }
+
+    /// The open screen's panel when it has vanilla's `EffectsInInventory`
+    /// (the inventory and creative screens).
+    fn effects_screen_panel(
+        &self,
+        sw: f32,
+        sh: f32,
+        gs: f32,
+    ) -> Option<crate::ui::container::Panel> {
+        if self.dialog_open() {
+            None
+        } else if self.creative_inventory_open {
+            Some(crate::ui::creative_inventory::panel(sw, sh, gs))
+        } else if self.inventory_open {
+            let x_offset = crate::ui::recipe_book::main_x_offset(
+                &self.recipe_book,
+                crate::recipe::RecipeBookType::Crafting,
+                sw,
+                gs,
+            );
+            Some(crate::ui::inventory::panel(sw, sh, gs, x_offset))
+        } else {
+            None
+        }
+    }
+
+    /// The open screen's `EffectsInInventory` elements, for it to draw over
+    /// its panel, and the tooltip to draw last.
+    fn screen_effects(
+        &self,
+        sw: f32,
+        sh: f32,
+        gs: f32,
+        cursor: (f32, f32),
+        spans_width_fn: crate::ui::common::SpansWidthFn<'_>,
+    ) -> (Vec<MenuElement>, Option<Vec<crate::renderer::pipelines::menu_overlay::TooltipLine>>) {
+        let mut effects = Vec::new();
+        let tooltip = self.effects_screen_panel(sw, sh, gs).and_then(|panel| {
+            crate::ui::effects_in_inventory::push(
+                &mut effects,
+                &panel,
+                sw,
+                cursor,
+                &self.player.effects,
+                spans_width_fn,
+            )
+        });
+        (effects, tooltip)
     }
 
     pub fn gui_open(&self) -> bool {
@@ -1689,7 +1749,11 @@ fn aabb_in_frustum(mn: &[f32; 3], mx: &[f32; 3], planes: &[[f32; 4]; 6]) -> bool
 pub enum GameUpdateResult {
     None,
     ManualDisconnect,
-    Disconnected { reason: String },
+    /// The death screen's Title Screen, which skips the server list.
+    ExitToTitle,
+    Disconnected {
+        reason: String,
+    },
 }
 
 enum ResultKind {
@@ -2169,6 +2233,7 @@ pub(crate) fn send_container_clicks(
     let mut drag_kind = QuickCraftKind::Left;
     let mut drag_slots: Vec<u16> = Vec::new();
     for op in &ops {
+        let drops = menu_click::drops_item(game.menu_slots(), &game.cursor_item, op);
         let (changed, carried): (Vec<(u16, ItemStack)>, ItemStack) = match op {
             ClickOperation::QuickCraft(QuickCraftClick {
                 kind: qc_kind,
@@ -2244,6 +2309,12 @@ pub(crate) fn send_container_clicks(
                 .changed_slots
                 .insert(*s, HashedStack::from_item_stack(item, &game.registries));
         }
+        // Vanilla runs the click locally, where the drop swings, before
+        // sending it.
+        // TODO: as for the other drops, only the packet; the arm doesn't move.
+        if drops {
+            send_use_swing(&connection.packet_tx, InteractionHand::MainHand);
+        }
         connection
             .packet_tx
             .send(ServerboundGamePacket::ContainerClick(click));
@@ -2303,6 +2374,82 @@ pub(crate) fn renders_first_person_hand(game: &GameState) -> bool {
     )
 }
 
+/// Vanilla `LevelExtractor.extractBlockOutline` under
+/// `GameRenderer.shouldRenderBlockOutline`: the targeted block's outline
+/// shape and its origin, unless the HUD is hidden or the player can't build
+/// there.
+fn block_outline(
+    game: &GameState,
+    selected_slot: u8,
+) -> Option<(
+    glam::DVec3,
+    &'static [crate::physics::block_shape::LocalBox],
+)> {
+    let Some(HitResult::Block(hit)) = camera_target(game) else {
+        return None;
+    };
+    if game.hide_gui {
+        return None;
+    }
+    let pos = hit.block_pos;
+    let block_state_data = block_state_data_at(game, pos);
+    // TODO: also skip blocks outside the world border once it's tracked.
+    if block_state_data.is_air() {
+        return None;
+    }
+    // TODO: gate on `abilities.mayBuild` rather than the game mode once it's
+    // tracked.
+    match game.player.game_mode {
+        3 if !crate::player::interaction::interactable_in_spectator(block_state_data) => {
+            return None;
+        }
+        // TODO: shown while the held item's `can_break` or `can_place_on`
+        // matches the block.
+        2 => return None,
+        _ => {}
+    }
+    let held_item = game.player.inventory.hand_stacks(selected_slot)[0]
+        .map(|data| crate::player::inventory::item_resource_name(data.kind));
+    let boxes = crate::physics::block_shape::outline_shape_holding_data(
+        block_state_data,
+        held_item.as_deref(),
+    );
+    Some((
+        block_state_data.outline_shape_position(pos.x, pos.y, pos.z),
+        boxes,
+    ))
+}
+
+/// Vanilla `Minecraft.hitResult`.
+// TODO: pick from a spectated entity; the target is cast from the player's
+// own body, so nothing counts as targeted while spectating one.
+fn camera_target(game: &GameState) -> Option<HitResult> {
+    game.camera_entity
+        .is_none()
+        .then_some(game.interaction.target)?
+}
+
+fn block_state_data_at(
+    game: &GameState,
+    pos: crate::position::BlockPos,
+) -> &crate::world::block::BlockStateData {
+    game.block_registry
+        .block_state_data(game.chunk_store.get_block_state(pos.x, pos.y, pos.z))
+}
+
+/// Vanilla `Hud.canRenderCrosshairForSpectator`: the target is a block shown
+/// as interactable in spectator mode, or a menu-providing entity.
+fn spectator_crosshair(game: &GameState) -> bool {
+    match camera_target(game) {
+        Some(HitResult::Block(hit)) => crate::player::interaction::interactable_in_spectator(
+            block_state_data_at(game, hit.block_pos),
+        ),
+        // TODO: container minecarts and chest boats, once the pick ray
+        // reaches non-living entities.
+        _ => false,
+    }
+}
+
 fn hand_visible(sleeping: bool, hide_gui: bool, game_mode: u8) -> bool {
     !sleeping && !hide_gui && game_mode != 3
 }
@@ -2349,10 +2496,7 @@ fn bed_orientation(
     game: &GameState,
     sleeping_pos: Option<crate::position::BlockPos>,
 ) -> Option<BedDirection> {
-    let pos = sleeping_pos?;
-    game.block_registry
-        .block_state_data(game.chunk_store.get_block_state(pos.x, pos.y, pos.z))
-        .bed_direction()
+    block_state_data_at(game, sleeping_pos?).bed_direction()
 }
 
 /// Vanilla `LivingEntityRenderer`: hurt or dying entities take the red overlay.
@@ -2713,7 +2857,7 @@ pub fn update_game(
     // Chat counts as text capture too, so digits/E/Q/F type instead of acting
     // as game keys (vanilla suppresses KeyMappings while any screen is open).
     core.input.text_capture = game.wants_text_input() || game.chat.is_open();
-    core.input.menu_capture = game.gui_open() || game.death_screen_open;
+    core.input.menu_capture = game.paused || game.gui_open() || game.death_screen_open;
     core.input.spectator = crate::player::is_spectator(game.player.game_mode);
     let faces_shown = (core.input.spectator && game.spectator.is_menu_active())
         || (game.online_mode && core.input.performing_action(input::Action::ViewPlayerList));
@@ -3054,16 +3198,17 @@ pub fn update_game(
             game.player.experience_progress,
             bar,
             game.player.game_mode,
+            spectator_crosshair(game),
             game.player.inventory.hotbar_slots(),
             game.player.inventory.offhand(),
             core.menu.main_hand_right(),
             game.tool_highlight_timer,
-            game.action_bar
-                .as_ref()
-                .map(|(spans, tick)| (spans.as_slice(), game.tick_count.wrapping_sub(*tick))),
+            game.shown_action_bar(),
             &|spans, s| gfx.renderer.menu_spans_width(spans, s),
             &game.scoreboard,
             &game.player.effects,
+            game.effects_screen_panel(sw, sh, gs)
+                .is_some_and(|panel| crate::ui::effects_in_inventory::can_see_effects(&panel, sw)),
             &game.boss_bars,
             gfx.renderer.is_first_person(),
             debug.as_ref(),
@@ -3528,6 +3673,9 @@ pub fn update_game(
                 }));
         }
         let main_x_offset = recipe_frame.map_or(0.0, |frame| frame.main_x_offset);
+        let (mut effects, effect_tooltip) = game.screen_effects(sw, sh, gs, cursor, &|spans, s| {
+            gfx.renderer.menu_spans_width(spans, s)
+        });
         let recipe_book_visible = recipe_frame.is_some_and(|frame| frame.visible);
         let hide_main_for_book = recipe_frame.is_some_and(|frame| frame.visible && frame.narrow);
         let mut deferred_recipe_cursor = azalea_inventory::ItemStack::Empty;
@@ -3567,6 +3715,7 @@ pub fn update_game(
                         cursor,
                         &game.player.inventory,
                     );
+                    elements.append(&mut effects);
                     player_preview = Some(preview);
                 }
             }
@@ -3710,6 +3859,7 @@ pub fn update_game(
                 gs,
                 main_x_offset,
                 recipe_book_visible.then_some(&mut deferred_recipe_cursor),
+                Vec::new(),
             );
             player_preview = Some(result.player_preview);
             (result.clicked_outside, result.ops, result.hovered)
@@ -3862,6 +4012,9 @@ pub fn update_game(
         // Vanilla's focused search box takes every key, the drop key included.
         let drop = (!game.wants_text_input() && core.input.drop_key_just_pressed())
             .then(|| core.input.ctrl_held());
+        let (effects, effect_tooltip) = game.screen_effects(sw, sh, gs, cursor, &|spans, s| {
+            gfx.renderer.menu_spans_width(spans, s)
+        });
         let action = crate::ui::creative_inventory::build_creative_inventory(
             &mut elements,
             &mut game.creative_state,
@@ -3883,8 +4036,13 @@ pub fn update_game(
             game.advanced_item_tooltips,
             core.input.left_held(),
             core.input.right_held(),
+            core.input.shift_held(),
             &|t, s| gfx.renderer.menu_text_width(t, s),
+            effects,
         );
+        if let Some(lines) = effect_tooltip {
+            crate::ui::common::push_tooltip_lines(&mut elements, cursor, sw, sh, gs, lines);
+        }
         player_preview = crate::ui::creative_inventory::player_preview(
             &game.creative_state,
             sw,
@@ -4048,6 +4206,7 @@ pub fn update_game(
         let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
         (pos, stage, state)
     });
+    let block_outline = block_outline(game, core.input.selected_slot());
 
     use crate::entity::glowing::{appears_glowing, outline_color, scoreboard_name};
     use crate::renderer::pipelines::entity_renderer::Visibility;
@@ -4208,6 +4367,7 @@ pub fn update_game(
                     body_transform: extras.body_transform,
                     age_in_ticks: e.age_in_ticks as f32 + partial_tick,
                     attack_time: e.swing_progress(partial_tick),
+                    held_items: Default::default(),
                     skip_cull: false,
                     shadow: ShadowCaster {
                         position: *interp_pos,
@@ -4240,6 +4400,11 @@ pub fn update_game(
             game.player.look_dir.y_rot_deg(),
             partial_tick,
         );
+        let interp_body_y_rot_deg = lerp_angle(
+            game.player.prev_body_y_rot,
+            game.player.body_y_rot,
+            partial_tick,
+        );
 
         let (radius, strength) =
             crate::entity::shadow::of_player(&game.player.attributes, game.player.invisible);
@@ -4250,7 +4415,7 @@ pub fn update_game(
                 game.player.is_sleeping(),
                 gfx.renderer.camera_look_dir().x_rot_deg(),
             ),
-            body_y_rot_deg: interp_y_rot_deg, // TODO: proper body rotation affected by collisions
+            body_y_rot_deg: interp_body_y_rot_deg,
             is_sleeping: game.player.is_sleeping(),
             sleeping_direction,
             sleeping_eye_height: crate::player::STANDING_EYE_HEIGHT,
@@ -4511,6 +4676,7 @@ pub fn update_game(
         game.scoreboard.member_team_color(&core.user.username),
         renders_first_person_hand(game),
         destroy_info,
+        block_outline,
         game.show_chunk_borders,
         sky,
         ShadowScene {
@@ -4575,7 +4741,7 @@ pub fn update_game(
             core.send_respawn(connection, game);
         }
         DeathAction::TitleScreen => {
-            return GameUpdateResult::ManualDisconnect;
+            return GameUpdateResult::ExitToTitle;
         }
         DeathAction::ShowConfirm => {
             game.death_confirm = true;
@@ -4811,6 +4977,17 @@ mod dropped_item_tests {
         assert!((min - glam::Vec3::new(-0.25, -0.0625, -0.25)).length() < 1.0e-6);
         assert!((max - glam::Vec3::new(0.25, 0.4375, 0.25)).length() < 1.0e-6);
     }
+}
+
+/// A stack's item name and data, for drawing it in a hand; `None` when empty.
+fn held_stack(
+    stack: &azalea_inventory::ItemStack,
+) -> Option<(String, azalea_inventory::ItemStackData)> {
+    let azalea_inventory::ItemStack::Present(data) = stack else {
+        return None;
+    };
+    let name = crate::player::inventory::item_resource_name(data.kind);
+    (name != "air").then(|| (name, data.clone()))
 }
 
 fn dropped_item_geometry(renderer: &Renderer, item_name: &str) -> (glam::Mat4, f32, f32) {

@@ -46,8 +46,15 @@ pub enum Command {
     MouseDown {
         button: Mouse,
     },
+    /// Holds modifier keys for the clicks and key presses that follow, until
+    /// the next `modifiers`.
+    Modifiers(Modifiers),
     /// Presses a key once: a key binding's default key, or a physical key.
     Press(Press),
+    /// Holds a key down until `key_up`, as `press` names it.
+    KeyDown(Press),
+    /// Releases a key held by `key_down`.
+    KeyUp(Press),
     /// Assigns inputs to a key binding for this session, unsaved.
     Bind(Bind),
     /// Changes client options through the options screen's own setters.
@@ -58,6 +65,10 @@ pub enum Command {
     Cursor {
         at: [f32; 2],
     },
+    /// Moves the cursor to the middle of the button labelled `label`.
+    CursorToButton {
+        label: String,
+    },
     /// Turns the mouse wheel `y` lines (positive scrolls up) over the open
     /// screen.
     Scroll {
@@ -66,6 +77,10 @@ pub enum Command {
     /// Types `text` into the focused text field.
     Text {
         text: String,
+    },
+    /// The window gaining or losing focus, as the OS moving it would.
+    Focus {
+        focused: bool,
     },
     MouseUp {
         button: Mouse,
@@ -88,6 +103,8 @@ pub enum Mouse {
     Left,
     Right,
     Middle,
+    Back,
+    Forward,
 }
 
 impl From<Mouse> for winit::event::MouseButton {
@@ -96,6 +113,8 @@ impl From<Mouse> for winit::event::MouseButton {
             Mouse::Left => Self::Left,
             Mouse::Right => Self::Right,
             Mouse::Middle => Self::Middle,
+            Mouse::Back => Self::Back,
+            Mouse::Forward => Self::Forward,
         }
     }
 }
@@ -147,15 +166,27 @@ pub struct Bind {
     pub keys: Option<Vec<String>>,
 }
 
-/// A creative item-tab cell: one of `slot` (hotbar, 36-44) or `catalog`,
-/// optionally `offset` GUI pixels from its centre.
+/// A creative-screen target: one of `slot` (hotbar, 36-44) or `catalog`
+/// in an item tab, a `tab` button by its registry id, or the inventory tab's
+/// `trash`; optionally `offset` GUI pixels from its centre.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hover {
     pub slot: Option<u16>,
     pub catalog: Option<usize>,
+    pub tab: Option<String>,
+    #[serde(default)]
+    pub trash: bool,
     #[serde(default)]
     pub offset: [f32; 2],
+}
+
+/// Modifier keys a harness holds down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Modifiers {
+    #[serde(default)]
+    pub shift: bool,
 }
 
 /// Sets inventory slot `slot` to a copy of slot `from`'s stack, as the
@@ -399,6 +430,7 @@ pub fn entities(game: &GameState) -> EntitiesInfo {
 pub struct PlayerInfo {
     pub health: f32,
     pub food: u32,
+    pub air: i32,
     pub level: i32,
     pub game_mode: u8,
     pub effects: Vec<&'static str>,
@@ -423,6 +455,7 @@ pub fn player(game: &GameState) -> PlayerInfo {
     PlayerInfo {
         health: player.health,
         food: player.food,
+        air: player.air_supply,
         level: player.experience_level,
         game_mode: player.game_mode,
         effects: player.effects.names().collect(),
@@ -456,6 +489,9 @@ pub struct HudInfo {
     pub sidebar: Vec<String>,
     /// The listed players, in the tab overlay's order.
     pub tab_list: Vec<TabEntryInfo>,
+    pub chat_open: bool,
+    /// The action bar while it shows.
+    pub action_bar: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -512,6 +548,8 @@ pub fn hud(game: &GameState) -> HudInfo {
                 latency: player.latency,
             })
             .collect(),
+        chat_open: game.chat.is_open(),
+        action_bar: game.shown_action_bar().map(|(spans, _)| span_text(spans)),
     }
 }
 

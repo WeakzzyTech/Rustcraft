@@ -184,7 +184,6 @@ pub fn tick(
         player, input, world, tags, forward, strafe, sin_y_rot, cos_y_rot,
     );
 
-    player.tick_air_supply();
     stop_flying_on_ground(player);
 
     // `Player.updatePlayerPose` runs after movement, so the new pose applies
@@ -1245,12 +1244,12 @@ fn mth_sqrt(value: f32) -> f32 {
     f64::from(value).sqrt() as f32
 }
 
-fn mth_sin(angle: f32) -> f32 {
+pub(crate) fn mth_sin(angle: f32) -> f32 {
     let index = ((f64::from(angle) * SIN_SCALE) as i64 & 0xFFFF) as usize;
     SIN[index]
 }
 
-fn mth_cos(angle: f32) -> f32 {
+pub(crate) fn mth_cos(angle: f32) -> f32 {
     let index = ((f64::from(angle) * SIN_SCALE + 16_384.0) as i64 & 0xFFFF) as usize;
     SIN[index]
 }

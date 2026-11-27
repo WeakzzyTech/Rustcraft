@@ -42,6 +42,7 @@ struct StepFile {
     click: Option<Click>,
     creative_set_slot: Option<CreativeSetSlot>,
     look_at: Option<[f64; 3]>,
+    modifiers: Option<protocol::Modifiers>,
     mouse_down: Option<Mouse>,
     mouse_up: Option<Mouse>,
     press: Option<protocol::Press>,
@@ -77,8 +78,11 @@ enum Expect {
     Biome(BiomeExpect),
     Terrain(TerrainExpect),
     Menu(MenuExpect),
+    Screen(ScreenExpect),
+    List(ListExpect),
     Advancement(AdvancementExpect),
     Chat(ChatExpect),
+    Recipes(RecipesExpect),
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -167,6 +171,9 @@ struct HudFields {
     sidebar: Option<Vec<String>>,
     /// Every listed player, in the tab overlay's order.
     tab_list: Option<Vec<TabEntryExpect>>,
+    chat_open: Option<bool>,
+    /// The action bar's text; `""` when none shows.
+    action_bar: Option<String>,
 }
 
 /// A tab list player; `game_mode` is checked when given.
@@ -183,6 +190,7 @@ struct PlayerFields {
     /// Within half a health point.
     health: Option<f32>,
     food: Option<u32>,
+    air: Option<i32>,
     level: Option<i32>,
     game_mode: Option<u8>,
     /// An active effect, by registry path.
@@ -243,6 +251,12 @@ struct MenuExpect {
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ListExpect {
+    list: String,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AdvancementExpect {
     advancement: String,
 }
@@ -251,6 +265,31 @@ struct AdvancementExpect {
 #[serde(deny_unknown_fields)]
 struct ChatExpect {
     chat: String,
+}
+
+/// The screen open outside a world (`title`, `server_list`,
+/// `direct_connect`), and optionally the Direct Connect address field's text.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScreenExpect {
+    screen: String,
+    address: Option<String>,
+}
+
+/// The recipe book; each field is checked when given.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipesExpect {
+    recipes: RecipesFields,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipesFields {
+    /// At least this many recipes known.
+    at_least: Option<usize>,
+    /// This many still highlighted as new.
+    highlighted: Option<usize>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -262,6 +301,17 @@ enum Step {
     /// within [`MATCH_TOLERANCE`], but for at most this many pixels.
     MatchScreenshots([String; 2], usize),
     Expect(Expect, Duration),
+}
+
+impl Step {
+    /// Whether the step works outside a world, once a script has left it.
+    fn runs_anywhere(&self) -> bool {
+        match self {
+            Step::Run(command) => exec::runs_anywhere(command),
+            Step::Wait(_) | Step::Screenshot(_) | Step::Expect(Expect::Screen(_), _) => true,
+            _ => false,
+        }
+    }
 }
 
 impl StepFile {
@@ -286,6 +336,9 @@ impl StepFile {
         if let Some(at) = self.look_at {
             steps.push(Step::Run(Command::LookAt { at }));
         }
+        if let Some(modifiers) = self.modifiers {
+            steps.push(Step::Run(Command::Modifiers(modifiers)));
+        }
         if let Some(button) = self.mouse_down {
             steps.push(Step::Run(Command::MouseDown { button }));
         }
@@ -309,6 +362,9 @@ impl StepFile {
         }
         if let Some(at) = self.cursor {
             steps.push(Step::Run(Command::Cursor { at }));
+        }
+        if let Some(label) = self.cursor_to_button {
+            steps.push(Step::Run(Command::CursorToButton { label }));
         }
         if let Some(y) = self.scroll {
             steps.push(Step::Run(Command::Scroll { y }));
@@ -401,12 +457,20 @@ impl Script {
         if !matches!(phase, AppPhase::InGame { .. }) {
             let joined = self.next > 0 || self.step_started.is_some();
             if joined {
-                return Some(self.fail(format!("left the game ({})", exec::phase_name(phase))));
-            }
-            if self.started.elapsed() > JOIN_TIMEOUT {
+                match self.steps.get(self.next) {
+                    None => return Some(self.finish(true)),
+                    Some(step) if step.runs_anywhere() => {}
+                    Some(_) => {
+                        return Some(
+                            self.fail(format!("left the game ({})", exec::phase_name(phase))),
+                        );
+                    }
+                }
+            } else if self.started.elapsed() > JOIN_TIMEOUT {
                 return Some(self.fail("timed out joining".into()));
+            } else {
+                return None;
             }
-            return None;
         }
         let Some(step) = self.steps.get(self.next) else {
             return Some(self.finish(true));
@@ -431,7 +495,7 @@ impl Script {
                 exec::screenshot_progress(phase, &path, started)
             }
             Step::MatchScreenshots(names, allowed) => Some(self.match_screenshots(names, *allowed)),
-            Step::Expect(expect, timeout) => match check(expect, phase) {
+            Step::Expect(expect, timeout) => match check(expect, core, phase) {
                 Ok(()) => Some(Ok(())),
                 Err(e) if started.elapsed() > *timeout => Some(Err(e)),
                 Err(_) => None,
@@ -530,7 +594,16 @@ impl Script {
 }
 
 /// Whether `expect` holds now; the error describes what was seen instead.
-fn check(expect: &Expect, phase: &AppPhase) -> Result<(), String> {
+fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String> {
+    if let Expect::Screen(ScreenExpect { screen, address }) = expect {
+        let (seen, field) = (core.menu.harness_screen(), core.menu.harness_address());
+        return ensure(
+            matches!(phase, AppPhase::InMenu { .. })
+                && seen == *screen
+                && address.as_ref().is_none_or(|address| address == field),
+            || format!("{} on {seen}, address {field:?}", exec::phase_name(phase)),
+        );
+    }
     let AppPhase::InGame { gfx, game, .. } = phase else {
         return Err(format!("not in game ({})", exec::phase_name(phase)));
     };
@@ -620,6 +693,7 @@ fn check(expect: &Expect, phase: &AppPhase) -> Result<(), String> {
             ensure(
                 want.health.is_none_or(|h| (seen.health - h).abs() <= 0.5)
                     && want.food.is_none_or(|f| seen.food == f)
+                    && want.air.is_none_or(|a| seen.air == a)
                     && want.level.is_none_or(|l| seen.level == l)
                     && want.game_mode.is_none_or(|m| seen.game_mode == m)
                     && want.effect.as_deref().is_none_or(has)
@@ -673,7 +747,12 @@ fn check(expect: &Expect, phase: &AppPhase) -> Result<(), String> {
                                 want.name == seen.name
                                     && want.game_mode.is_none_or(|m| m == seen.game_mode)
                             })
-                    }),
+                    })
+                    && want.chat_open.is_none_or(|open| open == seen.chat_open)
+                    && want
+                        .action_bar
+                        .as_ref()
+                        .is_none_or(|t| *t == shown(&seen.action_bar)),
                 || format!("hud is {seen:?}"),
             )
         }
@@ -735,6 +814,10 @@ fn check(expect: &Expect, phase: &AppPhase) -> Result<(), String> {
                 },
             )
         }
+        Expect::List(ListExpect { list }) => {
+            let seen = core.menu.list_scroll();
+            ensure(seen == list, || format!("list is at the {seen}"))
+        }
         Expect::Advancement(AdvancementExpect { advancement }) => ensure(
             game.toasts.advancement_ids().any(|id| id == advancement),
             || format!("{advancement} not received"),
@@ -745,6 +828,16 @@ fn check(expect: &Expect, phase: &AppPhase) -> Result<(), String> {
                 .any(|line| line.contains(chat.as_str())),
             || format!("no chat line containing {chat:?}"),
         ),
+        Expect::Recipes(RecipesExpect { recipes: want }) => {
+            let known = game.recipe_book.known_in_vanilla_order().len();
+            let highlighted = game.recipe_book.highlight.len();
+            ensure(
+                want.at_least.is_none_or(|n| known >= n)
+                    && want.highlighted.is_none_or(|n| highlighted == n),
+                || format!("{known} recipes known, {highlighted} highlighted"),
+            )
+        }
+        Expect::Screen(_) => unreachable!("checked before the in-game gate"),
     }
 }
 
@@ -813,15 +906,18 @@ mod tests {
             [[step]]
             match_screenshots = ["first", "second"]
             max_differing_pixels = 64
+            [[step]]
+            hold_packets = true
             "#,
         )
         .unwrap();
-        assert_eq!(steps.len(), 22);
+        assert_eq!(steps.len(), 23);
         assert_eq!(steps[20], Step::Run(Command::Deterministic));
         assert_eq!(
             steps[21],
             Step::MatchScreenshots(["first".into(), "second".into()], 64)
         );
+        assert_eq!(steps[22], Step::Run(Command::HoldPackets { hold: true }));
         assert_eq!(
             steps[19],
             Step::Run(Command::Option(OptionSet {

@@ -31,6 +31,7 @@ use chunk::moving_blocks::{MovingBlockBuffers, MovingBlockRender};
 use glam::dvec3;
 use pipelines::block_entity::BlockEntityPipeline;
 pub use pipelines::block_entity::BlockEntityRenderInfo;
+use pipelines::block_outline::BlockOutlinePipeline;
 use pipelines::block_overlay::BlockOverlayPipeline;
 use pipelines::book_preview::BookPreviewPipeline;
 use pipelines::chunk::ChunkPipeline;
@@ -41,6 +42,7 @@ use pipelines::entity_shadow::{EntityShadowPipeline, ShadowScene};
 use pipelines::hand::HandPipeline;
 use pipelines::lightmap::{Lightmap, LightmapInfo};
 use pipelines::menu_overlay::{MenuElement, MenuOverlayPipeline, SpriteId};
+use pipelines::nameplate::{NameplatePipeline, NameplateRenderInfo};
 use pipelines::panorama::PanoramaPipeline;
 pub use pipelines::particle::{ParticlePipeline, ParticleQuad};
 use pipelines::post_effect::{PostEffect, PostEffects};
@@ -54,6 +56,7 @@ use winit::window::Window;
 use crate::app::input::InputState;
 use crate::assets::AssetIndex;
 use crate::entity::components::{LookDirection, Position};
+use crate::physics::block_shape::LocalBox;
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::chunk::block_lighter::LightLevels;
 use crate::renderer::pipelines::chunk_borders::ChunkBorderPipeline;
@@ -198,6 +201,8 @@ enum RenderMode<'a> {
         player_team_color: Option<u32>,
         render_first_person_hand: bool,
         destroy_info: Option<(BlockPos, u32, BlockState)>,
+        /// The targeted block's outline shape and where it sits.
+        block_outline: Option<(glam::DVec3, &'static [LocalBox])>,
         show_chunk_borders: bool,
         sky: SkyState,
         shadows: ShadowScene<'a>,
@@ -253,6 +258,7 @@ pub struct Renderer {
     lightmap: Lightmap,
     hand_pipeline: HandPipeline,
     block_overlay_pipeline: BlockOverlayPipeline,
+    block_outline_pipeline: BlockOutlinePipeline,
     sky_pipeline: SkyPipeline,
     panorama_pipeline: PanoramaPipeline,
     menu_pipeline: MenuOverlayPipeline,
@@ -268,6 +274,7 @@ pub struct Renderer {
     weather_pipeline: WeatherPipeline,
     particle_pipeline: ParticlePipeline,
     cloud_pipeline: CloudPipeline,
+    nameplate_pipeline: NameplatePipeline,
     gui_item_pipeline: pipelines::gui_item::GuiItemPipeline,
     gui_item_atlas: pipelines::gui_item_atlas::GuiItemAtlas,
     /// Force Unicode Font also evens the Auto GUI scale the item atlas is sized
@@ -392,6 +399,8 @@ impl Renderer {
             jar_assets_dir,
             asset_index,
         );
+        let block_outline_pipeline =
+            BlockOutlinePipeline::new(&ctx.device, swapchain_state.targets());
 
         splash(&mut menu_pipeline, 0.7, "Loading sky and panorama...");
 
@@ -418,6 +427,14 @@ impl Renderer {
             swapchain_state.targets(),
             jar_assets_dir,
             asset_index,
+        );
+        let nameplate_pipeline = NameplatePipeline::new(
+            &ctx.device,
+            swapchain_state.targets(),
+            menu_pipeline.mc_font_texture(),
+            menu_pipeline.mc_font_color_texture(),
+            menu_pipeline.mc_font_sampler(),
+            &lightmap,
         );
 
         let panorama_pipeline = PanoramaPipeline::new(
@@ -535,6 +552,7 @@ impl Renderer {
             lightmap,
             hand_pipeline,
             block_overlay_pipeline,
+            block_outline_pipeline,
             sky_pipeline,
             panorama_pipeline,
             menu_pipeline,
@@ -556,6 +574,7 @@ impl Renderer {
             weather_pipeline,
             particle_pipeline,
             cloud_pipeline,
+            nameplate_pipeline,
             gui_item_pipeline,
             gui_item_atlas,
             font_options,
@@ -1000,6 +1019,8 @@ impl Renderer {
                 .recreate_pipeline(&self.ctx.device, targets);
             self.block_overlay_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
+            self.block_outline_pipeline
+                .recreate_pipeline(&self.ctx.device, targets);
             self.sky_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
             self.panorama_pipeline
@@ -1027,6 +1048,8 @@ impl Renderer {
             self.weather_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
             self.particle_pipeline
+                .recreate_pipeline(&self.ctx.device, targets);
+            self.nameplate_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
             self.cloud_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
@@ -1398,6 +1421,7 @@ impl Renderer {
         player_team_color: Option<u32>,
         render_first_person_hand: bool,
         destroy_info: Option<(BlockPos, u32, BlockState)>,
+        block_outline: Option<(glam::DVec3, &'static [LocalBox])>,
         show_chunk_borders: bool,
         mut sky: SkyState,
         shadows: ShadowScene<'_>,
@@ -1415,22 +1439,9 @@ impl Renderer {
     ) -> Result<(), RendererError> {
         // Refresh the far plane before this frame's view/projection and fog.
         self.camera.set_render_distance(render_distance);
-        let held_items = held_items.map(|held| {
-            held.map(|(name, stack)| {
-                let model = self.render_assets.stack_model_key(&name, &stack);
-                let item_tints =
-                    self.render_assets
-                        .item_tint_palette(&model, Some(&stack), player_team_color);
-                let has_3d_model = self.ensure_item_mesh(&model).is_block_model;
-                pipelines::held_item::HeldItemInfo {
-                    name,
-                    model,
-                    item_tints,
-                    has_3d_model,
-                    charged_crossbow: crate::player::interaction::is_charged_crossbow(&stack),
-                }
-            })
-        });
+        let held_items = held_items
+            .map(|held| held.map(|(name, stack)| self.held_item(name, &stack, player_team_color)));
+        let item_entities = &*self.with_mob_held_items(item_entities, entities);
         sky.fog_color = fog::fog_color(&sky, self.camera.forward(), render_distance);
         // Vanilla clears to the fog colour, which shows below the sky disc's
         // rim; underwater, the water fog colour.
@@ -1455,6 +1466,7 @@ impl Renderer {
                 player_team_color,
                 render_first_person_hand,
                 destroy_info,
+                block_outline,
                 show_chunk_borders,
                 sky,
                 shadows,
@@ -1580,6 +1592,12 @@ impl Renderer {
         ) {
             tracing::warn!("Keeping previous Minecraft fonts after reload failure: {error}");
         }
+        self.nameplate_pipeline.rebind_font(
+            &self.ctx.device,
+            self.menu_pipeline.mc_font_texture(),
+            self.menu_pipeline.mc_font_color_texture(),
+            self.menu_pipeline.mc_font_sampler(),
+        );
     }
 
     pub fn reload_panorama(&mut self, panorama_dir: &Path) {
@@ -1675,6 +1693,65 @@ impl Renderer {
 
     pub fn menu_text_width(&self, text: &str, scale: f32) -> f32 {
         self.menu_pipeline.geometry.text_width(text, scale)
+    }
+
+    /// A stack to draw in a hand, its mesh loaded; `team_color` is its
+    /// holder's, for `team` tints.
+    fn held_item(
+        &mut self,
+        name: String,
+        stack: &azalea_inventory::ItemStackData,
+        team_color: Option<u32>,
+    ) -> pipelines::held_item::HeldItemInfo {
+        let model = self.render_assets.stack_model_key(&name, stack);
+        let item_tints = self
+            .render_assets
+            .item_tint_palette(&model, Some(stack), team_color);
+        let has_3d_model = self.ensure_item_mesh(&model).is_block_model;
+        pipelines::held_item::HeldItemInfo {
+            name,
+            model,
+            item_tints,
+            has_3d_model,
+            charged_crossbow: crate::player::interaction::is_charged_crossbow(stack),
+        }
+    }
+
+    /// `item_entities` plus the items `entities` hold (vanilla
+    /// `ItemInHandLayer`), which draw with them.
+    // TODO: the holder's team colour for `team` tints.
+    fn with_mob_held_items<'a>(
+        &mut self,
+        item_entities: &'a [pipelines::item_entity::ItemRenderInfo],
+        entities: &[EntityRenderInfo],
+    ) -> std::borrow::Cow<'a, [pipelines::item_entity::ItemRenderInfo]> {
+        let anchor = self.camera_anchor();
+        let mut items = std::borrow::Cow::Borrowed(item_entities);
+        let holders = entities
+            .iter()
+            .filter(|info| info.held_items.iter().any(Option::is_some));
+        for info in holders {
+            let Some(hands) = self.entity_renderer.hand_poses(info, anchor) else {
+                continue;
+            };
+            for (arm, held) in info.held_items.iter().enumerate() {
+                let Some((name, stack)) = held else {
+                    continue;
+                };
+                let item = self.held_item(name.clone(), stack, None);
+                let display = self
+                    .held_item_pipeline
+                    .third_person_display(&item, false, arm == 0);
+                items.to_mut().push(pipelines::item_entity::ItemRenderInfo {
+                    item_name: item.model.into(),
+                    outline_color: info.outline_color,
+                    tints: item.item_tints.into(),
+                    model_matrix: hands[arm] * display.to_matrix(),
+                    light: info.light,
+                });
+            }
+        }
+        items
     }
 
     /// Menu text width in the SGA (`minecraft:alt`) glyphs.
@@ -1778,6 +1855,7 @@ impl Renderer {
             let uniform = CameraUniform::new(&self.camera, sky, render_distance, eyes_in_water);
             self.chunk_pipeline.update_camera(frame, &uniform);
             self.block_overlay_pipeline.update_camera(frame, &uniform);
+            self.block_outline_pipeline.update_camera(frame, &uniform);
             self.entity_renderer.update_camera(frame, &uniform);
             self.entity_shadow_pipeline.update_camera(frame, &uniform);
             self.block_entity_pipeline.update_camera(frame, &uniform);
@@ -1785,6 +1863,7 @@ impl Renderer {
             self.item_entity_pipeline.update_camera(frame, &uniform);
             self.weather_pipeline.update_camera(frame, &uniform);
             self.particle_pipeline.update_camera(frame, &uniform);
+            self.nameplate_pipeline.update_camera(frame, &uniform);
             self.cloud_pipeline.update_camera(frame, &uniform);
         }
 
@@ -1989,6 +2068,7 @@ impl Renderer {
                 player_team_color: _,
                 render_first_person_hand,
                 destroy_info,
+                block_outline,
                 show_chunk_borders,
                 sky,
                 shadows,
@@ -2005,6 +2085,8 @@ impl Renderer {
                 eyes_in_water,
             } => {
                 let cull_ms = if pack_drawn {
+                    // TODO: the block outline, which packs draw through
+                    // `gbuffers_line`.
                     if let Some((_, Some(pack))) = &mut self.shader_pack {
                         pack.draw_final(&self.ctx.device, &mut pass, frame);
                     }
@@ -2058,7 +2140,6 @@ impl Renderer {
                             *stage,
                         );
                     }
-
                     let ent_frustum = self.camera.frustum_planes();
                     let ent_cull_dist = entity_cull_distance(*render_distance);
 
@@ -2694,6 +2775,7 @@ impl Drop for Renderer {
         self.lightmap.destroy(&self.ctx.device);
         self.hand_pipeline.destroy(&self.ctx.device);
         self.block_overlay_pipeline.destroy(&self.ctx.device);
+        self.block_outline_pipeline.destroy(&self.ctx.device);
         self.sky_pipeline.destroy(&self.ctx.device);
         self.panorama_pipeline.destroy(&self.ctx.device);
         self.menu_pipeline.destroy(&self.ctx.device);
@@ -2711,6 +2793,7 @@ impl Drop for Renderer {
         self.held_item_pipeline.destroy(&self.ctx.device);
         self.weather_pipeline.destroy(&self.ctx.device);
         self.particle_pipeline.destroy(&self.ctx.device);
+        self.nameplate_pipeline.destroy(&self.ctx.device);
         self.cloud_pipeline.destroy(&self.ctx.device);
         self.gui_item_pipeline.destroy(&self.ctx.device);
         self.gui_item_atlas.destroy(&self.ctx.device);

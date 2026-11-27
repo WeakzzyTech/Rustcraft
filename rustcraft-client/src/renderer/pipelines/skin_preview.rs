@@ -7,6 +7,7 @@ use crate::renderer::entity_model::{
 use crate::renderer::pipelines::entity_renderer::{
     ARMOR_ALPHA_CUTOFF, ARMOR_SUBMIT_ORDER, EntityRenderer, WHITE_TINT,
 };
+use crate::renderer::pipelines::held_item;
 use crate::renderer::{PlayerPreview, rhi, shader, util};
 
 #[repr(C)]

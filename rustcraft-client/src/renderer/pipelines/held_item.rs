@@ -74,6 +74,9 @@ pub struct HeldItemPipeline {
     shared: ItemPipelineShared,
     right_display: DisplayResolver,
     left_display: DisplayResolver,
+    /// Resolves each item's third-person (`thirdperson_*hand`) display
+    /// transform (vanilla `ItemInHandLayer`). Index 0 = right arm, 1 = left.
+    thirdperson_display: [DisplayResolver; 2],
 }
 
 impl HeldItemPipeline {
@@ -94,11 +97,34 @@ impl HeldItemPipeline {
                 jar_assets_dir,
                 &["firstperson_lefthand", "firstperson_righthand"],
             ),
+            thirdperson_display: [
+                DisplayResolver::new(jar_assets_dir, &["thirdperson_righthand", "thirdperson_lefthand"]),
+                DisplayResolver::new(jar_assets_dir, &["thirdperson_lefthand", "thirdperson_righthand"]),
+            ],
         }
     }
 
     pub fn rebind_atlas(&mut self, device: &rhi::backend::Device, atlas: &TextureAtlas) {
         self.shared.rebind_atlas(device, atlas);
+    }
+
+    /// `item`'s `thirdperson_*hand` display, as an arm holds it (vanilla
+    /// `ItemInHandLayer` reads `thirdperson_righthand`/`thirdperson_lefthand`).
+    pub fn third_person_display(
+        &self,
+        item: &HeldItemInfo,
+        _in_use: bool,
+        right_arm: bool,
+    ) -> DisplayTransform {
+        let default = default_third_person(item.has_3d_model);
+        // Vanilla `ItemInHandLayer.submitArmWithItem`: right arm uses
+        // `thirdperson_righthand`, left arm uses `thirdperson_lefthand`.
+        let resolver = &self.thirdperson_display[if right_arm { 0 } else { 1 }];
+        let mut display = resolver.resolve(&item.name, default);
+        if !right_arm {
+            display = display.mirrored();
+        }
+        display
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -235,6 +261,39 @@ fn default_first_person(has_3d_model: bool, right_arm: bool) -> DisplayTransform
             scale: Vec3::splat(0.68),
         }
     }
+}
+
+/// The fallback third-person right-hand display: `block/block.json`'s or
+/// `item/generated.json`'s.
+fn default_third_person(has_3d_model: bool) -> DisplayTransform {
+    if has_3d_model {
+        DisplayTransform {
+            rotation: Vec3::new(75.0, 0.0, 57.5),
+            translation: Vec3::ZERO,
+            scale: Vec3::splat(0.40),
+        }
+    } else {
+        DisplayTransform {
+            rotation: Vec3::new(0.0, 90.0, 57.5),
+            translation: Vec3::new(-0.4, -0.2, -0.3),
+            scale: Vec3::splat(0.68),
+        }
+    }
+}
+
+/// Vanilla `ItemInHandLayer.submitArmWithItem` after `translateToHand`:
+/// from an arm's frame to the item's, up to its display transform.
+pub fn arm_to_item(right_arm: bool, baby: bool) -> Mat4 {
+    // `useBabyOffset`.
+    let offset = if baby {
+        Vec3::new(0.0, 1.0, -4.5)
+    } else {
+        Vec3::new(1.0, 2.0, -10.0)
+    };
+    let side = if right_arm { 1.0 } else { -1.0 };
+    Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+        * Mat4::from_rotation_y(std::f32::consts::PI)
+        * Mat4::from_translation(offset * Vec3::new(side, 1.0, 1.0) / 16.0)
 }
 
 #[cfg(test)]

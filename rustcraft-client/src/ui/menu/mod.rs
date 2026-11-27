@@ -130,6 +130,9 @@ struct Settings {
     force_unicode_font: bool,
     #[serde(default = "default_japanese_glyph_variants")]
     japanese_glyph_variants: bool,
+    /// The Direct Connect address, as it was when the screen last closed.
+    #[serde(default)]
+    last_server: String,
 }
 
 fn default_fov() -> u32 {
@@ -265,6 +268,7 @@ impl Default for Settings {
             chat: ChatOptions::default(),
             force_unicode_font: false,
             japanese_glyph_variants: default_japanese_glyph_variants(),
+            last_server: String::new(),
         }
     }
 }
@@ -691,6 +695,11 @@ pub struct MainMenu {
     /// button shows.
     player_face: Option<String>,
     scroll_offset: f32,
+    /// The cursor's last y while a list's scrollbar is held.
+    scrollbar_drag: Option<f32>,
+    /// The furthest the open draggable list scrolls.
+    #[cfg(feature = "test-harness")]
+    scroll_max: f32,
     /// Which text field of the current form has keyboard focus (index within
     /// the form). Separate from `focus` (button/widget focus ring).
     focused_field: Option<u8>,
@@ -839,7 +848,7 @@ impl MainMenu {
             saves_dir,
             edit_name: TextFieldState::new(MAX_NAME),
             edit_address: TextFieldState::new(MAX_ADDRESS),
-            last_mp_ip: String::new(),
+            last_mp_ip: settings.last_server,
             ping_results,
             ping_generation: Default::default(),
             access_token,
@@ -867,6 +876,9 @@ impl MainMenu {
             bedrock_skin: None,
             player_face: None,
             scroll_offset: 0.0,
+            scrollbar_drag: None,
+            #[cfg(feature = "test-harness")]
+            scroll_max: 0.0,
             focused_field: None,
             last_field_click_time: Instant::now(),
             last_field_click: None,
@@ -978,12 +990,7 @@ impl MainMenu {
     }
 
     fn set_screen(&mut self, screen: Screen, key_bindings: &KeyBindings) {
-        // Vanilla's options screens save as they're removed.
-        if self.is_options_screen() {
-            self.save_options(key_bindings);
-        } else {
-            self.flush_settings(key_bindings);
-        }
+        self.screen_removed(self.is_options_screen(), key_bindings);
         // Vanilla opens Key Binds with a fresh list and returns to Controls's
         // own; neither should inherit the other's offset.
         if matches!(screen, Screen::OptionsKeybinds)
@@ -991,6 +998,7 @@ impl MainMenu {
         {
             self.scroll_offset = 0.0;
         }
+        self.scrollbar_drag = None;
         self.screen = screen;
         self.end_binding_capture();
         self.focused_field = None;
@@ -1090,6 +1098,16 @@ impl MainMenu {
         self.options_saved = true;
     }
 
+    /// The closing screen's `removed()`: an options screen saves
+    /// ([`Self::save_options`]), any other writes what's pending.
+    pub fn screen_removed(&mut self, options_screen: bool, key_bindings: &KeyBindings) {
+        if options_screen {
+            self.save_options(key_bindings);
+        } else {
+            self.flush_settings(key_bindings);
+        }
+    }
+
     pub fn take_options_saved(&mut self) -> bool {
         std::mem::take(&mut self.options_saved)
     }
@@ -1157,6 +1175,7 @@ impl MainMenu {
                 chat: self.chat_options,
                 force_unicode_font: self.force_unicode_font,
                 japanese_glyph_variants: self.japanese_glyph_variants,
+                last_server: self.last_mp_ip.clone(),
             },
         )
         .is_err();
@@ -1165,6 +1184,18 @@ impl MainMenu {
     pub fn set_display_mode(&mut self, display_mode: DisplayMode, key_bindings: &KeyBindings) {
         self.display_mode = display_mode;
         self.save_settings(key_bindings);
+    }
+
+    /// Where the open draggable list is scrolled: `top`, `end` or `middle`.
+    #[cfg(feature = "test-harness")]
+    pub fn list_scroll(&self) -> &'static str {
+        if self.scroll_offset <= 0.0 {
+            "top"
+        } else if self.scroll_offset >= self.scroll_max {
+            "end"
+        } else {
+            "middle"
+        }
     }
 
     pub fn main_hand_right(&self) -> bool {
@@ -1362,6 +1393,17 @@ impl MainMenu {
             .iter()
             .map(|(uuid, rgba)| (uuid.clone(), rgba.clone(), 8))
             .collect()
+    }
+
+    /// The screen a player's own disconnect leaves them on: the title screen
+    /// `to_title`, else the server list.
+    pub fn show_after_disconnect(&mut self, to_title: bool, key_bindings: &KeyBindings) {
+        let screen = if to_title {
+            Screen::Main
+        } else {
+            Screen::ServerList
+        };
+        self.set_screen(screen, key_bindings);
     }
 
     pub fn show_disconnect(&mut self, reason: String, key_bindings: &KeyBindings) {
@@ -1564,6 +1606,23 @@ impl MainMenu {
     }
 }
 
+#[cfg(feature = "test-harness")]
+impl MainMenu {
+    /// The open screen's name, as the `screen` expect checks it.
+    pub(crate) fn harness_screen(&self) -> &'static str {
+        match self.screen {
+            Screen::Main => "title",
+            Screen::ServerList => "server_list",
+            Screen::DirectConnect => "direct_connect",
+            _ => "other",
+        }
+    }
+
+    pub(crate) fn harness_address(&self) -> &str {
+        self.edit_address.value()
+    }
+}
+
 /// With a `dir` that doesn't exist, settings and the server list fall back
 /// to defaults and a settings save silently fails instead of writing.
 #[cfg(test)]
@@ -1638,6 +1697,10 @@ mod tests {
         assert!(!menu.take_options_saved(), "a change alone doesn't");
         menu.set_screen(Screen::Options, &key_bindings);
         assert!(menu.take_options_saved());
+        assert!(!menu.take_options_saved());
+        menu.screen_removed(true, &key_bindings);
+        assert!(menu.take_options_saved(), "a replaced options screen saves");
+        menu.screen_removed(false, &key_bindings);
         assert!(!menu.take_options_saved());
         std::fs::remove_dir_all(&dir).ok();
     }

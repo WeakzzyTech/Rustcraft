@@ -29,6 +29,33 @@ use crate::app::phases::{AfterSaving, AppPhase, ConnectionPhase, FpsCounter, Gfx
 use crate::app::state_slot::StateSlot;
 use crate::dirs::DataDirs;
 use crate::net::connection::{ConnectArgs, ConnectionHandle, spawn_connection};
+
+/// The window gaining or losing focus, as the OS moving it would. Pauses the
+/// game when `pause_on_lost_focus` is set and the window loses focus, and
+/// re-grabs the cursor when it regains focus. The harness drives this through
+/// the `Focus` command so scripts can run outside a window's focus.
+pub(crate) fn focus_changed(core: &mut AppCore, phase: &mut AppPhase, focused: bool) {
+    if !focused {
+        core.menu.end_binding_capture();
+        core.input.set_binding_capture(false);
+    }
+    core.unfocused_since = (!focused).then(Instant::now);
+    core.invalidate_cursor_grab_state();
+    if focused {
+        match phase {
+            AppPhase::Setup { .. } => {}
+            AppPhase::InMenu { gfx, .. }
+            | AppPhase::Connecting { gfx, .. }
+            | AppPhase::SavingWorld { gfx, .. } => {
+                core.apply_cursor_grab(&gfx.window, None);
+            }
+            AppPhase::InGame { gfx, game, .. } => {
+                core.apply_cursor_grab(&gfx.window, Some(game));
+            }
+        }
+    }
+}
+
 use crate::renderer::{self, Renderer};
 use crate::singleplayer::World;
 use crate::user::UserData;
@@ -133,6 +160,21 @@ impl FramerateLimiter {
         }
         self.last_frame = Instant::now();
     }
+}
+
+/// Vanilla `Minecraft.disconnectFromWorld`, for a player's own disconnect, or
+/// `DeathScreen.exitToTitleScreen` with `to_title`.
+fn disconnect(
+    core: &mut AppCore,
+    gfx: Gfx,
+    panorama: Panorama,
+    connection: ConnectionHandle,
+    world: Option<World>,
+    to_title: bool,
+) -> AppPhase {
+    core.menu
+        .show_after_disconnect(to_title || world.is_some(), &core.input.key_bindings);
+    leave_world(core, gfx, panorama, connection, world, AfterSaving::Menu)
 }
 
 /// The tail of every exit from a world or server.
@@ -698,6 +740,8 @@ impl ApplicationHandler for App {
                                     .key_bindings
                                     .matches_key(Action::Close, code)
                             {
+                                // TODO: `ConnectScreen.shouldCloseOnEsc` is
+                                // false, so Escape shouldn't leave here.
                                 leave_world(
                                     &mut self.core,
                                     gfx,
@@ -1093,14 +1137,9 @@ impl ApplicationHandler for App {
                                 game,
                                 world,
                             },
-                            ConnectingUpdateResult::ManualDisconnect => leave_world(
-                                core,
-                                gfx,
-                                panorama,
-                                connection,
-                                world,
-                                AfterSaving::Menu,
-                            ),
+                            ConnectingUpdateResult::ManualDisconnect => {
+                                disconnect(core, gfx, panorama, connection, world, false)
+                            }
                             ConnectingUpdateResult::Disconnected { reason } => {
                                 core.menu.show_disconnect(reason, &core.input.key_bindings);
 
@@ -1153,13 +1192,14 @@ impl ApplicationHandler for App {
                                 game,
                                 world,
                             },
-                            GameUpdateResult::ManualDisconnect => leave_world(
+                            result @ (GameUpdateResult::ManualDisconnect
+                            | GameUpdateResult::ExitToTitle) => disconnect(
                                 core,
                                 gfx,
                                 Panorama::new(),
                                 connection,
                                 world,
-                                AfterSaving::Menu,
+                                matches!(result, GameUpdateResult::ExitToTitle),
                             ),
                             GameUpdateResult::Disconnected { reason } => {
                                 core.menu.show_disconnect(reason, &core.input.key_bindings);

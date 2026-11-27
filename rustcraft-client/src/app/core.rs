@@ -1264,6 +1264,20 @@ impl AppCore {
         self.input.on_cursor_moved(x, y);
     }
 
+    /// `Gui.setScreen` with a new screen: whatever is up goes, running its
+    /// `removed()`, so an options screen saves and chat keeps its draft.
+    fn replace_screen(&mut self, game: &mut GameState) {
+        game.paused = false;
+        self.menu
+            .screen_removed(game.options_from_game, &self.input.key_bindings);
+        game.options_from_game = false;
+        game.close_creative_inventory();
+        game.chat
+            .close(crate::ui::chat::ChatExitReason::Interrupted);
+        game.game_mode_switcher = None;
+        game.server_dialog = None;
+    }
+
     pub(crate) fn open_death_screen(
         &mut self,
         connection: &ConnectionHandle,
@@ -1273,17 +1287,8 @@ impl AppCore {
     ) {
         game.interaction
             .stop_destroying_for_screen(&connection.packet_tx);
-        // Minecraft.setScreen(DeathScreen) replaces the current screen, which
-        // runs the options screen's removed() and saves.
-        game.paused = false;
-        game.options_from_game = false;
-        self.menu.flush_settings(&self.input.key_bindings);
+        self.replace_screen(game);
         game.close_menu();
-        game.close_creative_inventory();
-        game.chat
-            .close(crate::ui::chat::ChatExitReason::Interrupted);
-        game.game_mode_switcher = None;
-        game.server_dialog = None;
 
         if let Some(message) = message {
             game.death_message = message;
@@ -2061,15 +2066,12 @@ impl AppCore {
                         _ => None,
                     };
                     if let Some(screen) = screen {
-                        // Vanilla setScreen replaces whatever screen is up,
-                        // including the pause menu.
-                        game.paused = false;
                         if game.inventory_open || game.recipe_book_ui.captures_typing() {
                             game.recipe_book_ui
                                 .reset_for_closed_screen(&mut game.recipe_book);
                         }
+                        self.replace_screen(game);
                         game.inventory_open = false;
-                        game.close_creative_inventory();
                         game.inv_drag = None;
                         game.inv_last_click = None;
                         game.open_container = Some(crate::app::phases::in_game::OpenContainer {
@@ -2306,6 +2308,7 @@ impl AppCore {
                     color,
                     fill_color,
                     collision_rule,
+                    name_tag_visibility,
                     see_friendly_invisibles,
                     members,
                 } => {
@@ -2317,6 +2320,7 @@ impl AppCore {
                         color,
                         fill_color,
                         collision_rule,
+                        name_tag_visibility,
                         see_friendly_invisibles,
                         members,
                     );
@@ -2756,17 +2760,21 @@ impl AppCore {
                             game.silent_entities.remove(&id);
                         }
                     }
-                    if let crate::entity::MetaValue::Byte(flags) = value {
-                        if id == game.player.entity_id {
-                            match index {
-                                0 => game.player.sync_shared_flags(flags),
-                                8 => game.interaction.sync_using_item_flag(flags & 1 != 0),
-                                _ => {}
+                    if id == game.player.entity_id {
+                        use crate::entity::MetaValue::{Byte, Int};
+                        match (index, &value) {
+                            (0, Byte(flags)) => game.player.sync_shared_flags(*flags),
+                            (1, Int(air)) => game.player.air_supply = *air,
+                            (8, Byte(flags)) => {
+                                game.interaction.sync_using_item_flag(flags & 1 != 0)
                             }
+                            _ => {}
                         }
-                        if index == 0 {
-                            game.item_entity_store.set_shared_flags(id, flags);
-                        }
+                    }
+                    if index == 0
+                        && let crate::entity::MetaValue::Byte(flags) = value
+                    {
+                        game.item_entity_store.set_shared_flags(id, flags);
                     }
                     game.entity_store.apply_entity_data(id, index, value);
                 }
@@ -2869,8 +2877,8 @@ impl AppCore {
                     game.entity_store
                         .set_villager_data(id, kind, profession, level);
                 }
-                NetworkEvent::EntityCustomName { id, name } => {
-                    game.entity_store.set_custom_name(id, name);
+                NetworkEvent::EntityCustomName { id, name, spans } => {
+                    game.entity_store.set_custom_name(id, name, spans);
                 }
                 NetworkEvent::EntitySwing { id } => {
                     game.entity_store.start_swing(id);
@@ -3381,6 +3389,8 @@ impl AppCore {
                 let dx = game.player.position.x - game.player.prev_position.x;
                 let dz = game.player.position.z - game.player.prev_position.z;
                 game.player.tick_bob(dx, dz, true);
+                game.player
+                    .tick_body_rotation(dx, dz, game.interaction.arm_swinging());
             }
             game.interaction
                 .tick_dead_player_state(hand_stacks[0].as_ref(), !removed_this_tick);
@@ -3626,6 +3636,8 @@ impl AppCore {
             &mut game.player_prev_walk_speed,
         );
         game.player.tick_bob(dx, dz, false);
+        game.player
+            .tick_body_rotation(dx, dz, game.interaction.arm_swinging());
         game.player.drop_spam.tick();
 
         game.interaction
