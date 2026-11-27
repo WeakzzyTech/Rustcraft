@@ -18,6 +18,7 @@ use crate::world::block::model::Direction;
 use crate::world::block::{BlockStateData, BlockStateTable, BlockTags, FluidKind};
 use crate::world::chunk::ChunkStore;
 use crate::world::piston::{self, MovingPiston};
+use azalea_registry::builtin::ItemKind;
 
 // TODO: read movement speed, sprint modifier, jump strength, step height,
 // gravity, sneaking speed and water movement efficiency from
@@ -60,6 +61,17 @@ const FLUID_JUMP_THRESHOLD: f64 = 0.4;
 const LIQUID_JUMP_ACCELERATION: f32 = 0.04;
 const DEFAULT_SPRINT_WINDOW: u32 = 7;
 const FLY_TOGGLE_WINDOW: u32 = 7;
+// Elytra glide physics constants (vanilla `Player.travel` elytra branch).
+// Minimum horizontal speed to keep gliding; below this the player stalls.
+const ELYTRA_MIN_SPEED: f32 = 0.6;
+// Base forward acceleration while gliding, scaled by pitch.
+const ELYTRA_ACCELERATION: f32 = 0.05;
+// Vertical lift multiplier: pitch down increases descent, pitch up reduces it.
+const ELYTRA_LIFT: f32 = 0.15;
+// Elytra drag: horizontal speed decays toward the pitch-targeted speed.
+const ELYTRA_DRAG: f32 = 0.95;
+// Firework rocket boost velocity while elytra-flying.
+const ELYTRA_FIREWORK_BOOST: f64 = 1.0;
 // Mth.equal(double, double) widens the float EPSILON constant to double.
 const MTH_EQUAL_EPSILON: f64 = 1.0e-5_f32 as f64;
 const MINOR_COLLISION_ANGLE: f64 = 0.139_626_339_077_949_52;
@@ -100,7 +112,7 @@ pub fn tick(
     player.under_water = player.eyes_in_water;
     player.update_water_state(world.chunks, world.block_state_table, is_passenger);
 
-    if player.flying {
+    if player.flying || player.elytra_flying {
         // Vanilla `Player.aiStep`.
         player.fall_distance = 0.0;
     }
@@ -131,6 +143,17 @@ pub fn tick(
 
     update_fly_state(player, input, world, vehicle, sin_y_rot, cos_y_rot);
 
+    // Elytra fall-flying: activates when falling while wearing an elytra,
+    // and ends on ground contact. The server owns the authoritative state
+    // (shared flags byte bit 0x80); the client predicts it locally.
+    if !player.elytra_flying && !player.flying
+        && !player.on_ground
+        && player.inventory.wears_elytra()
+        && player.fall_distance > 0.0
+    {
+        player.elytra_flying = true;
+    }
+
     // `LocalPlayer.aiStep`'s `goDownInWater`, before the living jump.
     if player.in_water
         && input.performing_action(input::Action::Sneak)
@@ -139,7 +162,7 @@ pub fn tick(
         player.velocity.y -= f64::from(LIQUID_JUMP_ACCELERATION);
     }
 
-    if player.flying {
+    if player.flying && !player.elytra_flying {
         let mut input_ya = 0.0f32;
         if input.performing_action(input::Action::Sneak) {
             input_ya -= 1.0;
@@ -164,7 +187,7 @@ pub fn tick(
     // Vanilla `LivingEntity.aiStep`: swim upward when submerged past the jump
     // threshold, otherwise a full jump off the ground or the shallow-fluid floor.
     // TODO: lava `jumpInLiquid`.
-    if jump_held && player.is_affected_by_fluids() {
+    if jump_held && player.is_affected_by_fluids() && !player.elytra_flying {
         let in_water = player.in_water && player.fluid_height > 0.0;
         if in_water && (!player.on_ground || player.fluid_height > FLUID_JUMP_THRESHOLD) {
             player.velocity.y += f64::from(LIQUID_JUMP_ACCELERATION);
@@ -209,7 +232,7 @@ fn apply_living_immobility(
 }
 
 /// Vanilla `LivingEntity.travel`: fluid travel only when fluids affect the
-/// player (not while flying).
+/// player (not while flying or elytra-gliding).
 // TODO: lava travel.
 #[allow(clippy::too_many_arguments)]
 fn travel(
@@ -222,7 +245,11 @@ fn travel(
     sin_y_rot: f32,
     cos_y_rot: f32,
 ) {
-    if player.in_water && player.is_affected_by_fluids() {
+    if player.elytra_flying {
+        tick_elytra(
+            player, input, world, tags, forward, strafe, sin_y_rot, cos_y_rot,
+        );
+    } else if player.in_water && player.is_affected_by_fluids() {
         tick_water(
             player, input, world, tags, forward, strafe, sin_y_rot, cos_y_rot,
         );
@@ -233,11 +260,16 @@ fn travel(
     }
 }
 
-/// Touching down cancels flight, even in creative.
+/// Touching down cancels flight, even in creative, and ends elytra gliding.
 fn stop_flying_on_ground(player: &mut LocalPlayer) {
-    if player.on_ground && player.flying && player.game_mode != 3 {
-        player.flying = false;
-        player.abilities_dirty = true;
+    if player.on_ground {
+        if player.flying && player.game_mode != 3 {
+            player.flying = false;
+            player.abilities_dirty = true;
+        }
+        if player.elytra_flying {
+            player.elytra_flying = false;
+        }
     }
 }
 
@@ -353,8 +385,7 @@ fn on_climbable_state(
     block_state_table: BlockStateTable,
     tags: &BlockTags,
 ) -> Option<azalea_block::BlockState> {
-    // TODO: `onClimbable` also rejects fall-flying in `can_glide_through`.
-    if player.flying || is_spectator(player.game_mode) {
+    if player.flying || player.elytra_flying || is_spectator(player.game_mode) {
         return None;
     }
 
@@ -584,6 +615,76 @@ fn tick_water(
     overwrite_flying_vy(player, saved_vy);
 }
 
+// Vanilla `Player.travel` elytra branch: pitch-based glide physics. Looking
+/// down gains forward speed and descends; looking up trades speed for altitude.
+/// Stalls (drops forward) when horizontal speed falls below `ELYTRA_MIN_SPEED`.
+#[allow(clippy::too_many_arguments)]
+fn tick_elytra(
+    player: &mut LocalPlayer,
+    input: &InputState,
+    world: CollisionWorld<'_>,
+    tags: &BlockTags,
+    forward: f32,
+    strafe: f32,
+    sin_y_rot: f32,
+    cos_y_rot: f32,
+) {
+    // Vanilla applies the move input (forward/strafe) as a horizontal
+    // acceleration toward the intended direction.
+    let speed = ELYTRA_ACCELERATION;
+    move_relative(player, forward, strafe, speed, sin_y_rot, cos_y_rot);
+
+    // Pitch-based lift: negative pitch (looking down) increases descent and
+    // forward speed; positive pitch (looking up) reduces descent and can
+    // briefly gain altitude at the cost of forward speed.
+    let pitch = player.look_dir.x_rot_deg() as f32;
+    let pitch_clamped = pitch.clamp(-90.0, 90.0);
+    let pitch_factor = (pitch_clamped / 90.0).clamp(-1.0, 1.0);
+
+    // Forward speed target scales with pitch: diving goes faster, level is
+    // nominal, climbing is slower. Clamped to a minimum so the player
+    // doesn't drift backward while looking straight up.
+    let target_speed = (ELYTRA_MIN_SPEED + pitch_factor * 0.3).max(0.1);
+
+    // Current horizontal speed.
+    let h_speed = (player.velocity.x * player.velocity.x
+        + player.velocity.z * player.velocity.z)
+    .sqrt() as f32;
+
+    // Decay horizontal speed toward the pitch-targeted speed.
+    let scale = if h_speed > 0.001 {
+        ((h_speed * ELYTRA_DRAG + target_speed * (1.0 - ELYTRA_DRAG)) / h_speed).clamp(0.0, 2.0)
+    } else {
+        1.0
+    };
+    player.velocity.x *= f64::from(scale);
+    player.velocity.z *= f64::from(scale);
+
+    // Vertical velocity: gravity reduced by pitch-based lift. Looking up
+    // (positive pitch) reduces descent; looking down increases it.
+    let gravity = GRAVITY * 0.25; // elytra gravity is weaker than normal
+    let lift = pitch_factor * ELYTRA_LIFT;
+    player.velocity.y -= f64::from(gravity - lift as f64);
+
+    // Vertical drag caps terminal velocity.
+    player.velocity.y *= f64::from(VERTICAL_DRAG);
+
+    // Firework rocket boost: jump while holding a firework rocket gives a
+    // forward burst in the look direction.
+    if input.performing_action(input::Action::Jump) {
+        let selected = input.selected_slot() as usize;
+        if let Some(stack) = player.inventory.hotbar_slots().get(selected) {
+            if stack.is_present() && stack.kind() == ItemKind::FireworkRocket {
+                player.velocity.x += f64::from(-sin_y_rot) * ELYTRA_FIREWORK_BOOST;
+                player.velocity.z += f64::from(cos_y_rot) * ELYTRA_FIREWORK_BOOST;
+                player.velocity.y += 0.5;
+            }
+        }
+    }
+
+    apply_collision(player, input, world, forward, strafe, sin_y_rot, cos_y_rot);
+}
+
 // Vanilla `Player.travel`: while flying the air travel step runs normally but
 // its vertical result is discarded for the pre-travel vy decayed by 0.6.
 fn overwrite_flying_vy(player: &mut LocalPlayer, saved_vy: f64) {
@@ -792,6 +893,7 @@ fn update_movement_crouching_state(
 
     player.movement_crouching = !player.flying
         && !player.swimming
+        && !player.elytra_flying
         && !is_passenger
         && crouch_fits
         && shift_or_forced_crouch;
@@ -811,7 +913,7 @@ fn update_player_pose(
         return;
     }
 
-    let wants_crouch = !player.flying && descending;
+    let wants_crouch = !player.flying && !player.elytra_flying && descending;
     let desired_height = if wants_crouch {
         CROUCH_HEIGHT
     } else {
@@ -1080,7 +1182,7 @@ fn block_jump_factor(player: &LocalPlayer, world: CollisionWorld<'_>) -> f32 {
 
 /// `Player.getBlockSpeedFactor`; rustcraft has no fall flying.
 fn block_speed_factor(player: &LocalPlayer, world: CollisionWorld<'_>) -> f32 {
-    if player.flying {
+    if player.flying || player.elytra_flying {
         return 1.0;
     }
     let block_state_data = world
@@ -1106,12 +1208,18 @@ fn friction_influenced_speed(speed: f32, player: &LocalPlayer, block_friction: f
         } else {
             speed
         }
-    } else if player.flying {
-        // Vanilla Player.getFlyingSpeed.
-        if player.sprinting {
-            player.fly_speed * 2.0_f32
+    } else if player.flying || player.elytra_flying {
+        // Vanilla Player.getFlyingSpeed; elytra gliding uses its own speed
+        // model in `tick_elytra`, but the air acceleration branch should not
+        // apply ground/sprint logic.
+        if player.flying {
+            if player.sprinting {
+                player.fly_speed * 2.0_f32
+            } else {
+                player.fly_speed
+            }
         } else {
-            player.fly_speed
+            ELYTRA_MIN_SPEED
         }
     } else if player.sprinting {
         SPRINT_AIR_ACCELERATION

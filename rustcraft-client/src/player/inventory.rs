@@ -87,6 +87,15 @@ impl Inventory {
         )
     }
 
+    /// Whether the player has an elytra equipped in the chest slot, required
+    /// for elytra fall-flying (vanilla `isElytraFlying` precondition).
+    pub fn wears_elytra(&self) -> bool {
+        matches!(
+            self.slot(ARMOR_START + 1),
+            ItemStack::Present(data) if data.kind == ItemKind::Elytra
+        )
+    }
+
     pub fn offhand(&self) -> &ItemStack {
         self.slot(OFFHAND)
     }

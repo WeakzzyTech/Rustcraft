@@ -4316,7 +4316,13 @@ pub fn update_game(
                     player_uuid: e.player_uuid,
                     armor: e.armor.clone(),
                     variant_index: extras.variant_index,
-                    overlay_tints: extras.overlay_tints,
+                    overlay_tints: {
+                        let mut tints = extras.overlay_tints;
+                        if e.is_elytra_flying {
+                            tints[0] = Some(WHITE_TINT);
+                        }
+                        tints
+                    },
                     overlay_variants: extras.overlay_variants,
                     is_unhappy: e.unhappy_counter > 0,
                     head_y_offset: extras.head_y_offset,
@@ -4332,6 +4338,7 @@ pub fn update_game(
                     nose_wobble_speed: extras.nose_wobble_speed,
                     is_sitting: e.is_sitting,
                     is_sprinting: e.is_sprinting,
+                    is_elytra_flying: e.is_elytra_flying,
                     is_angry: extras.is_angry,
                     tail_angle: extras.tail_angle,
                     head_roll_angle: extras.head_roll_angle,
@@ -4437,6 +4444,12 @@ pub fn update_game(
             },
             light: player_light,
             armor: armor_render_infos(game.player.inventory.armor_slots()),
+            is_elytra_flying: game.player.elytra_flying,
+            overlay_tints: if game.player.elytra_flying {
+                [Some(WHITE_TINT), None, None, None]
+            } else {
+                [None, None, None, None]
+            },
             has_red_overlay: has_red_overlay(game.player.hurt_time, game.player.death_time),
             death_time: render_death_time(game.player.death_time, partial_tick),
             skip_cull: true,

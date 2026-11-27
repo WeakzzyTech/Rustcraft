@@ -230,6 +230,8 @@ pub struct LocalPlayer {
     pub on_fire: bool,
     /// The shared invisible flag.
     pub invisible: bool,
+    /// The shared fall-flying (elytra) flag.
+    pub elytra_flying: bool,
     /// The physical SWIMMING pose, chosen by `Player.updatePlayerPose`.
     pub swimming_pose: bool,
     /// `Entity.DATA_AIR_SUPPLY_ID`, as the server last sent it.
@@ -337,6 +339,7 @@ impl LocalPlayer {
             glowing: false,
             on_fire: false,
             invisible: false,
+            elytra_flying: false,
             swimming_pose: false,
             air_supply: MAX_AIR_SUPPLY,
             portal_effect_intensity: 0.0,
@@ -417,6 +420,7 @@ impl LocalPlayer {
         self.under_water = false;
         self.swimming = false;
         self.swimming_pose = false;
+        self.elytra_flying = false;
         self.sleep_counter = 0;
         self.on_ground = false;
 
@@ -460,6 +464,7 @@ impl LocalPlayer {
         self.swimming = flags & 0x10 != 0;
         self.glowing = crate::entity::shared_flags_glowing(flags);
         self.invisible = crate::entity::shared_flags_invisible(flags);
+        self.elytra_flying = crate::entity::shared_flags_fall_flying(flags);
     }
 
     pub fn snapshot_render_state(&mut self) {
@@ -510,7 +515,7 @@ impl LocalPlayer {
 
     /// `Player.isAffectedByFluids`.
     pub fn is_affected_by_fluids(&self) -> bool {
-        !self.flying
+        !self.flying && !self.elytra_flying
     }
 
     pub fn height(&self) -> f64 {

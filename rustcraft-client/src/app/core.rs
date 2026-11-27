@@ -3645,6 +3645,18 @@ impl AppCore {
 
         Self::send_abilities_packet(connection, game);
         Self::send_input_packet(input, connection, game);
+
+        // Elytra flying sound: wind rush while gliding, played periodically.
+        if game.player.elytra_flying && game.tick_count % 10 == 0 {
+            self.audio.play_world_sound(
+                &crate::audio::SoundRef::event("item.elytra.flying"),
+                crate::audio::CATEGORY_PLAYERS,
+                game.player.position,
+                1.0,
+                1.0,
+                game.tick_count as u64,
+            );
+        }
         self.send_sprint_command(connection, game);
         self.send_position_packet(connection, game);
         if !dirty.is_empty() {

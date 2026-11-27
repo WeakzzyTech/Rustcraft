@@ -578,6 +578,38 @@ pub fn bake_player_model(slim: bool) -> BakedEntityModel {
     bake_model(parts, 64, 64)
 }
 
+/// Elytra overlay model: two back-mounted wings, drawn on top of the player
+/// model while fall-flying. Uses `minecraft/textures/entity/elytra.png`.
+pub fn bake_elytra_model() -> BakedEntityModel {
+    let parts = vec![
+        EntityPart {
+            name: "elytra".into(),
+            offset: Vec3::new(0.0, 0.0, 0.0),
+            default_rotation: Vec3::ZERO,
+            cubes: vec![
+                // Left wing (from the back, extending left and slightly down).
+                ModelCube {
+                    origin: Vec3::new(-5.0, 2.0, -1.0),
+                    size: Vec3::new(4.0, 10.0, 2.0),
+                    tex_offset: (0, 0),
+                    deformation: 0.0,
+                    mirror: false,
+                },
+                // Right wing (from the back, extending right and slightly down).
+                ModelCube {
+                    origin: Vec3::new(1.0, 2.0, -1.0),
+                    size: Vec3::new(4.0, 10.0, 2.0),
+                    tex_offset: (0, 0),
+                    deformation: 0.0,
+                    mirror: false,
+                },
+            ],
+            parent: None,
+        },
+    ];
+    bake_model(parts, 64, 32)
+}
+
 /// Legacy single-arm humanoid layout (head/body/right_arm/left_arm/right_leg/
 /// left_leg), shared by zombie and skeleton. `limb` builds the four limb cubes
 /// so zombie (4-wide) and skeleton (2-wide thin) can differ while keeping
@@ -4004,14 +4036,26 @@ pub fn compute_humanoid_anim(
     walk_pos: f32,
     walk_speed: f32,
     is_crouching: bool,
+    is_elytra_flying: bool,
 ) -> PartAnim {
     let mut anim = PartAnim::default();
     let crouch_arm_rot = if is_crouching { 0.4 } else { 0.0 };
+
+    // Elytra glide pose: arms outstretched, legs together, no walk cycle.
+    // The body pitch follows the look direction; arms rotate up/down with pitch.
+    let elytra_arm_rot = if is_elytra_flying {
+        // Arms out to the sides, angled slightly up with the pitch.
+        Vec3::new(head_x_rot_deg.to_radians() * 0.5, 0.0, 0.0)
+    } else {
+        Vec3::ZERO
+    };
 
     for (i, part) in model.parts.iter().enumerate() {
         let rot = match part.name.as_str() {
             "head" => head_rotation(head_x_rot_deg, local_head_y_rot_deg),
             "body" if is_crouching => Vec3::new(0.5, 0.0, 0.0),
+            "right_arm" if is_elytra_flying => elytra_arm_rot + Vec3::new(0.0, 0.0, -1.57),
+            "left_arm" if is_elytra_flying => elytra_arm_rot + Vec3::new(0.0, 0.0, 1.57),
             "right_arm" => Vec3::new(
                 (walk_pos * 0.6662 + std::f32::consts::PI).cos() * 2.0 * walk_speed * 0.5
                     + crouch_arm_rot,
@@ -4023,6 +4067,8 @@ pub fn compute_humanoid_anim(
                 0.0,
                 0.0,
             ),
+            "right_leg" if is_elytra_flying => Vec3::new(0.0, 0.0, 0.0),
+            "left_leg" if is_elytra_flying => Vec3::new(0.0, 0.0, 0.0),
             "right_leg" => Vec3::new((walk_pos * 0.6662).cos() * 1.4 * walk_speed, 0.0, 0.0),
             "left_leg" => Vec3::new(
                 (walk_pos * 0.6662 + std::f32::consts::PI).cos() * 1.4 * walk_speed,

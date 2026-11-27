@@ -30,6 +30,8 @@ use crate::world::chunk::ChunkStore;
 const SHARED_FLAG_ON_FIRE: u8 = 0x01;
 /// `Entity.FLAG_GLOWING` (bit 6).
 const SHARED_FLAG_GLOWING: u8 = 0x40;
+/// `Entity.FLAG_FALL_FLYING` (bit 7): elytra gliding.
+const SHARED_FLAG_FALL_FLYING: u8 = 0x80;
 /// `Entity.FLAG_INVISIBLE` (bit 5).
 const SHARED_FLAG_INVISIBLE: u8 = 0x20;
 
@@ -43,6 +45,12 @@ pub fn shared_flags_on_fire(flags: u8) -> bool {
 /// `isCurrentlyGlowing`, from the `Glowing` tag or the glowing effect.
 pub fn shared_flags_glowing(flags: u8) -> bool {
     flags & SHARED_FLAG_GLOWING != 0
+}
+
+/// Whether a shared entity flags byte is fall-flying: the server's
+/// `isFallFlying`, set while the player is gliding with elytra.
+pub fn shared_flags_fall_flying(flags: u8) -> bool {
+    flags & SHARED_FLAG_FALL_FLYING != 0
 }
 
 /// Whether a shared entity flags byte is invisible (vanilla `isInvisible`).
@@ -769,6 +777,9 @@ pub struct LivingEntity {
     pub is_invisible: bool,
     pub is_glowing: bool,
     pub is_on_fire: bool,
+    /// Vanilla `isFallFlying`: the player is gliding with elytra, from the
+    /// shared flags byte bit 0x80 (`FLAG_FALL_FLYING`).
+    pub is_elytra_flying: bool,
     /// Dye id, wolf/cat collars (vanilla default red).
     pub collar_color: u8,
     pub is_interested: bool,
@@ -1039,6 +1050,7 @@ impl LivingEntity {
             is_invisible: false,
             is_glowing: false,
             is_on_fire: false,
+            is_elytra_flying: false,
             collar_color: 14,
             is_interested: false,
             anger_end_time: -1,
@@ -2071,12 +2083,13 @@ impl EntityStore {
         let kind = entity.entity_type;
         let index = normalize_player_index(kind, normalize_ageable_index(kind, index));
         match (kind, index, value) {
-            // Shared entity flags byte: bit 0x08 = sprinting.
+            // Shared entity flags byte: bit 0x08 = sprinting, bit 0x80 = fall flying (elytra).
             (_, 0, Byte(f)) => {
                 entity.is_on_fire = shared_flags_on_fire(f);
                 entity.is_sprinting = f & 0x08 != 0;
                 entity.is_invisible = shared_flags_invisible(f);
                 entity.is_glowing = shared_flags_glowing(f);
+                entity.is_elytra_flying = shared_flags_fall_flying(f);
             }
             (_, 3, Bool(b)) => entity.custom_name_visible = b,
             (_, 9, Float(h)) => entity.health = h,

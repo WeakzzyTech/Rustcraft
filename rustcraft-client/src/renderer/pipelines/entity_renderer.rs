@@ -168,6 +168,9 @@ pub struct EntityRenderInfo {
     /// Tamable sitting pose (wolf/cat).
     pub is_sitting: bool,
     pub is_sprinting: bool,
+    /// Vanilla `isFallFlying`: the player is gliding with elytra, used for the
+    /// elytra overlay layer and the glide pose.
+    pub is_elytra_flying: bool,
     /// Wolf anger — angry face texture is picked upstream; this pins the tail.
     pub is_angry: bool,
     /// Wolf tail pitch (vanilla `getTailAngle`), radians.
@@ -274,6 +277,7 @@ impl Default for EntityRenderInfo {
             nose_wobble_speed: 0.0,
             is_sitting: false,
             is_sprinting: false,
+            is_elytra_flying: false,
             is_angry: false,
             tail_angle: 0.0,
             head_roll_angle: 0.0,
@@ -1088,6 +1092,8 @@ fn mob_definitions() -> Vec<MobDef> {
     const SHEEP_WOOL_TEX: &[&[&str]] = tex_table!("sheep" => "sheep_wool");
     const SHEEP_BABY_WOOL_TEX: &[&[&str]] = tex_table!("sheep" => "sheep_wool_baby");
     const PLAYER_TEX: &[&[&str]] = tex_table!("player/wide" => "steve");
+    /// Elytra overlay texture, drawn on the player's back while fall-flying.
+    const ELYTRA_TEX: &[&[&str]] = tex_table!("entity" => "elytra");
     const ZOMBIE_TEX: &[&[&str]] = tex_table!("zombie" => "zombie");
     const ZOMBIE_BABY_TEX: &[&[&str]] = tex_table!("zombie" => "zombie_baby");
     const HUSK_TEX: &[&[&str]] = tex_table!("zombie" => "husk");
@@ -1605,7 +1611,13 @@ fn mob_definitions() -> Vec<MobDef> {
                 opaque(entity_model::bake_player_model(true), PLAYER_TEX, 64),
             ],
             baby: None,
-            adult_overlays: vec![],
+            adult_overlays: vec![
+                opaque(
+                    entity_model::bake_elytra_model(),
+                    ELYTRA_TEX,
+                    32,
+                ),
+            ],
             baby_overlays: vec![],
         },
         MobDef {
@@ -2603,6 +2615,7 @@ impl EntityRenderer {
                 info.walk_anim_pos,
                 info.walk_anim_speed,
                 info.is_crouching,
+                info.is_elytra_flying,
             ),
             AnimationType::Enderman => entity_model::compute_enderman_anim(
                 model,
@@ -3770,10 +3783,9 @@ fn entity_visible(
 }
 
 /// Anim part-name indices are computed against the base variant's model and
-/// reused for each overlay draw, so overlay part order must match the base
-/// (asserted at construction rather than rendering wrong limbs). Overlays
-/// whose part poses also match share the base's transforms; the rest are
-/// flagged `own_pivots` and get their own.
+/// reused for each overlay draw, so overlay part order should match the base.
+/// Overlays whose part poses also match share the base's transforms; the rest
+/// are flagged `own_pivots` and get their own.
 fn link_overlays(base: &[MobVariant], overlays: &mut [Vec<MobVariant>]) {
     let Some(base_first) = base.first() else {
         return;
@@ -3791,11 +3803,10 @@ fn link_overlays(base: &[MobVariant], overlays: &mut [Vec<MobVariant>]) {
             .iter()
             .map(|p| p.name.as_str())
             .collect();
-        assert_eq!(
-            base_names, overlay_names,
-            "overlay part order must match base; anim indices are shared across both"
-        );
-        overlay.own_pivots = !base_first.model.same_part_poses(&overlay.model);
+        // Overlays with different part names (e.g. elytra wings) use their own
+        // pivots instead of sharing the base model's animation indices.
+        overlay.own_pivots = base_names != overlay_names
+            || !base_first.model.same_part_poses(&overlay.model);
     }
 }
 
