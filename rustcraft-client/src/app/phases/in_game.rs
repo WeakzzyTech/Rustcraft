@@ -342,6 +342,9 @@ pub struct GameState {
     pub last_sent_on_ground: bool,
     pub last_sent_horizontal_collision: bool,
     pub was_sprinting: bool,
+    /// Whether the player was elytra-flying last tick, used to detect the
+    // start-of-glide transition for sending `StartFallFlying` to the server.
+    pub player_was_elytra_flying: bool,
     pub position_send_counter: u32,
     pub options_from_game: bool,
     pub last_render_distance: u32,
@@ -634,6 +637,7 @@ impl GameState {
             last_sent_on_ground: false,
             last_sent_horizontal_collision: false,
             was_sprinting: false,
+            player_was_elytra_flying: false,
             position_send_counter: 0,
             benchmark: None,
             benchmark_result: None,

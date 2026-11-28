@@ -3625,6 +3625,22 @@ impl AppCore {
             game.interaction.slow_due_to_using_item(),
             vehicle,
         );
+        // Send StartFallFlying to the server when elytra gliding begins, so the
+        // server can validate and sync the shared flags byte back. Matches
+        // vanilla's client-side elytra start detection.
+        if game.player.elytra_flying && !game.player_was_elytra_flying {
+            use azalea_protocol::packets::game::s_player_command as cmd;
+            connection
+                .packet_tx
+                .send(ServerboundGamePacket::PlayerCommand(
+                    cmd::ServerboundPlayerCommand {
+                        id: azalea_core::entity_id::MinecraftEntityId(game.player.entity_id),
+                        action: cmd::Action::StartFallFlying,
+                        data: 0,
+                    },
+                ));
+        }
+        game.player_was_elytra_flying = game.player.elytra_flying;
         let dx = game.player.position.x - game.player.prev_position.x;
         let dz = game.player.position.z - game.player.prev_position.z;
         crate::entity::update_walk_animation(

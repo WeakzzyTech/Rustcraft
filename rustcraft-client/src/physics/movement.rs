@@ -143,15 +143,21 @@ pub fn tick(
 
     update_fly_state(player, input, world, vehicle, sin_y_rot, cos_y_rot);
 
-    // Elytra fall-flying: activates when falling while wearing an elytra,
-    // and ends on ground contact. The server owns the authoritative state
-    // (shared flags byte bit 0x80); the client predicts it locally.
+    // Elytra fall-flying: activates when falling more than one block while
+    // wearing an elytra, and ends on ground contact or when the elytra is
+    // removed. The server owns the authoritative state (shared flags byte bit
+    // 0x80); the client predicts it locally and sends `StartFallFlying`.
     if !player.elytra_flying && !player.flying
         && !player.on_ground
         && player.inventory.wears_elytra()
-        && player.fall_distance > 0.0
+        && player.fall_distance > 1.0
     {
         player.elytra_flying = true;
+    }
+
+    // Stop gliding if the elytra was removed mid-flight.
+    if player.elytra_flying && !player.inventory.wears_elytra() {
+        player.elytra_flying = false;
     }
 
     // `LocalPlayer.aiStep`'s `goDownInWater`, before the living jump.
@@ -629,44 +635,30 @@ fn tick_elytra(
     sin_y_rot: f32,
     cos_y_rot: f32,
 ) {
-    // Vanilla applies the move input (forward/strafe) as a horizontal
-    // acceleration toward the intended direction.
+    // Apply movement input as horizontal acceleration toward the look direction.
     let speed = ELYTRA_ACCELERATION;
     move_relative(player, forward, strafe, speed, sin_y_rot, cos_y_rot);
 
-    // Pitch-based lift: negative pitch (looking down) increases descent and
-    // forward speed; positive pitch (looking up) reduces descent and can
-    // briefly gain altitude at the cost of forward speed.
+    // Pitch-based speed and lift: looking down increases forward speed and
+    // descent; looking up trades forward speed for altitude.
     let pitch = player.look_dir.x_rot_deg() as f32;
-    let pitch_clamped = pitch.clamp(-90.0, 90.0);
-    let pitch_factor = (pitch_clamped / 90.0).clamp(-1.0, 1.0);
+    let pitch_factor = (pitch / 90.0).clamp(-1.0, 1.0);
 
-    // Forward speed target scales with pitch: diving goes faster, level is
-    // nominal, climbing is slower. Clamped to a minimum so the player
-    // doesn't drift backward while looking straight up.
-    let target_speed = (ELYTRA_MIN_SPEED + pitch_factor * 0.3).max(0.1);
+    // Looking down (positive pitch_factor) adds forward thrust; looking up
+    // subtracts it. Clamped so the player can't drift backward.
+    let speed_boost = pitch_factor * 0.1;
+    player.velocity.x += f64::from(-sin_y_rot * speed_boost);
+    player.velocity.z += f64::from(cos_y_rot * speed_boost);
 
-    // Current horizontal speed.
-    let h_speed = (player.velocity.x * player.velocity.x
-        + player.velocity.z * player.velocity.z)
-    .sqrt() as f32;
+    // Apply drag to horizontal velocity.
+    player.velocity.x *= f64::from(ELYTRA_DRAG);
+    player.velocity.z *= f64::from(ELYTRA_DRAG);
 
-    // Decay horizontal speed toward the pitch-targeted speed.
-    let scale = if h_speed > 0.001 {
-        ((h_speed * ELYTRA_DRAG + target_speed * (1.0 - ELYTRA_DRAG)) / h_speed).clamp(0.0, 2.0)
-    } else {
-        1.0
-    };
-    player.velocity.x *= f64::from(scale);
-    player.velocity.z *= f64::from(scale);
-
-    // Vertical velocity: gravity reduced by pitch-based lift. Looking up
-    // (positive pitch) reduces descent; looking down increases it.
-    let gravity = GRAVITY * 0.25; // elytra gravity is weaker than normal
+    // Vertical: weak gravity reduced by pitch-based lift. Looking up reduces
+    // descent (can briefly gain altitude); looking down increases descent.
+    let gravity = GRAVITY * 0.25;
     let lift = pitch_factor * ELYTRA_LIFT;
     player.velocity.y -= f64::from(gravity - lift as f64);
-
-    // Vertical drag caps terminal velocity.
     player.velocity.y *= f64::from(VERTICAL_DRAG);
 
     // Firework rocket boost: jump while holding a firework rocket gives a
